@@ -24,9 +24,9 @@ cargo build
 
 ## GPUI Kit and JavaScript
 
-Magpie uses GPUI Kit as the application UI layer and `gpui-shell` as the JavaScript extension host. Magpie does not depend directly on `deno_core` or `rusty_v8`.
+Magpie uses GPUI Kit as the application UI layer. The crates.io `gpui-shell` 0.1.0 package is a binary-only Hello World example, not a library that Magpie can link.
 
-`gpui-shell` currently owns its QuickJS-based runtime internally, so the development shell does not need V8-specific environment variables or build tooling.
+The Grayjay QuickJS host is a separate Magpie implementation task. Magpie does not depend directly on `deno_core` or `rusty_v8`, and no QuickJS library is pinned until that host is implemented.
 
 ## HTTP and GrayJay impersonation
 
@@ -70,4 +70,3 @@ The default flake app supplies the same native libraries and build tools as the 
 ---
 
 [^1]: Widevine support is not planned at this time due to its architectural complexities.
-

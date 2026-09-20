@@ -5,15 +5,19 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# UI + JavaScript extension host
+# UI
 # gpui-kit pins and re-exports its matching GPUI build.
-gpui-kit = "0.6.4"
-gpui-shell = "0.6.4"
+gpui-kit = "=0.6.4"
+
+# The crates.io gpui-shell 0.1.0 package is a binary-only Hello World
+# example, not a library. The Magpie-hosted QuickJS runtime is tracked by
+# the Grayjay runtime task and should not be listed as a dependency until a
+# usable library or local fork exists.
 
 # Playback
 # This will move to the Magpie fork/local checkout as we update the player
 # to the GPUI version used by gpui-kit.
-gpui-video-player = "0.1.2"
+gpui-video-player = "=0.1.2"
 
 # Async + networking
 # wreq is used instead of reqwest for plugin-facing HTTP so Magpie can match
