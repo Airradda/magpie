@@ -4,20 +4,20 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[dependencies]
-# UI
-# gpui-kit pins and re-exports its matching GPUI build.
-gpui-kit = "=0.6.4"
+[workspace]
+resolver = "2"
 
-# The crates.io gpui-shell 0.1.0 package is a binary-only Hello World
-# example, not a library. The Magpie-hosted QuickJS runtime is tracked by
-# the Grayjay runtime task and should not be listed as a dependency until a
-# usable library or local fork exists.
+[dependencies]
+# UI + JavaScript extension host
+# Keep these on the same GPUI Kit revision. gpui-shell is the unpublished
+# library in Longbridge's workspace, not the unrelated crates.io binary.
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "3c387ae0a3e9b14ee39fe98be2b51a882800aa16", version = "=0.6.4" }
+gpui-shell = { git = "https://github.com/longbridge/gpui-kit", rev = "3c387ae0a3e9b14ee39fe98be2b51a882800aa16", package = "gpui-shell", version = "=0.6.4" }
 
 # Playback
 # Keep the player fork pinned while we update it to the GPUI version used by
 # gpui-kit.
-gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "62c8252867258d62fdd6bdd22e000a16029e0fd5" }
+gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "62c8252867258d62fdd6bdd22e000a16029e0fd5", version = "=0.1.2" }
 
 # Async + networking
 # wreq is used instead of reqwest for plugin-facing HTTP so Magpie can match
@@ -57,3 +57,7 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
+
+[patch.crates-io]
+# Match the QuickJS compatibility facade used by gpui-shell.
+rquickjs = { git = "https://github.com/longbridge/gpui-kit", rev = "3c387ae0a3e9b14ee39fe98be2b51a882800aa16", package = "rquickjs" }

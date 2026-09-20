@@ -24,9 +24,9 @@ cargo build
 
 ## GPUI Kit and JavaScript
 
-Magpie uses GPUI Kit as the application UI layer. The crates.io `gpui-shell` 0.1.0 package is a binary-only Hello World example, not a library that Magpie can link.
+Magpie uses `gpui-kit` and `gpui-shell` from the same pinned Git revision of Longbridge's GPUI Kit workspace. `gpui-shell` is the JavaScript host; its default feature uses QuickJS through the `quickjs-jit` family. The root Cargo workspace patches `rquickjs` to the compatibility facade used by that runtime. Magpie does not depend directly on `deno_core` or `rusty_v8`.
 
-The Grayjay QuickJS host is a separate Magpie implementation task. Magpie does not depend directly on `deno_core` or `rusty_v8`, and no QuickJS library is pinned until that host is implemented.
+The dependency must remain on the GPUI Kit Git workspace: the crates.io package with the name `gpui-shell` is a separate binary and is not the runtime library.
 
 ## HTTP and GrayJay impersonation
 
@@ -38,7 +38,7 @@ The current plugin behavior and planned GrayJay-to-wreq mappings are documented 
 
 ## gpui-video-player development
 
-Magpie uses the Airradda fork of `gpui-video-player`, pinned to a Git revision in `Cargo.toml`. Update that revision deliberately when syncing player changes or switch to a local checkout while developing the fork.
+Magpie uses the Airradda `gpui-video-player` fork pinned to a Git revision in `Cargo.toml`. Update that revision deliberately when syncing player changes or switch to a local checkout while developing the fork. Keep it explicit while the hardware-decoding and metadata-aware SDR presentation work is developed.
 
 ## What the flake provides
 
@@ -51,7 +51,7 @@ Magpie uses the Airradda fork of `gpui-video-player`, pinned to a Git revision i
 - CMake, Perl, Clang, and libclang for the wreq/BoringSSL build
 - A normal Nix C/C++ toolchain for native Cargo dependencies
 
-A `flake.lock` is intentionally not included in this bootstrap. Run `nix flake lock` once in the real repository and commit it there.
+The Nix inputs are locked in `flake.lock`. Run `nix flake lock` when updating flake inputs and commit the resulting lockfile.
 
 ## Run through the flake
 
