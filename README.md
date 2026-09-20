@@ -1,6 +1,8 @@
 # Magpie
 
-Magpie is a GPUI re-implementation of Grayjay, aiming to have interoperability with its plugin system and database. The primary target system is Linux via Wayland, with X11, Mac, and Windows being second-class.
+Magpie is a GPUI re-implementation of Grayjay, aiming to have interoperability with its plugin system[^1] and database. The primary target system is Linux via Wayland, with X11, Mac, and Windows being second-class.
+
+---
 
 ## Enter the development shell
 
@@ -64,3 +66,8 @@ nix run .
 ```
 
 The default flake app supplies the same native libraries and build tools as the development shell and runs `cargo run`. Arguments after `--` are forwarded to Magpie.
+
+---
+
+[^1]: Widevine support is not planned at this time due to its architectural complexities.
+
