@@ -1,0 +1,55 @@
+[package]
+name = "magpie"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# UI + JavaScript extension host
+# gpui-kit pins and re-exports its matching GPUI build.
+gpui-kit = "0.6.4"
+gpui-shell = "0.6.4"
+
+# Playback
+# This will move to the Magpie fork/local checkout as we update the player
+# to the GPUI version used by gpui-kit.
+gpui-video-player = "0.1.2"
+
+# Async + networking
+# wreq is used instead of reqwest for plugin-facing HTTP so Magpie can match
+# browser TLS, HTTP/1, HTTP/2, header, and device fingerprints when needed.
+tokio = { version = "1", features = ["full"] }
+wreq = { version = "0.16.1", features = [
+    "json",
+    "stream",
+    "cookies",
+    "gzip",
+    "brotli",
+    "zstd",
+    "deflate",
+    "prefix-symbols",
+    "tracing",
+] }
+wreq-util = { version = "0.2.0", features = ["emulation"] }
+
+# Data / URLs / persistence
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = { version = "2", features = ["serde"] }
+rusqlite = "0.40"
+
+# Plugin verification / hashing
+rsa = { version = "0.9", features = ["sha2"] }
+sha2 = "0.10"
+base64 = "0.22"
+
+# Diagnostics / errors
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+anyhow = "1"
+thiserror = "2"
+
+# Common app data types
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
