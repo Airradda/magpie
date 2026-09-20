@@ -38,13 +38,7 @@ The current plugin behavior and planned GrayJay-to-wreq mappings are documented 
 
 ## gpui-video-player development
 
-The initial `Cargo.toml` still names the crates.io release. Magpie already expects to modify the player, including updating it to the GPUI version pinned by GPUI Kit. When that work starts, switch the dependency to the local checkout or fork, for example:
-
-```toml
-gpui-video-player = { path = "vendor/gpui-video-player" }
-```
-
-or pin the Magpie fork to a Git revision.
+Magpie uses the Airradda fork of `gpui-video-player`, pinned to a Git revision in `Cargo.toml`. Update that revision deliberately when syncing player changes or switch to a local checkout while developing the fork.
 
 ## What the flake provides
 

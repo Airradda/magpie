@@ -15,9 +15,9 @@ gpui-kit = "=0.6.4"
 # usable library or local fork exists.
 
 # Playback
-# This will move to the Magpie fork/local checkout as we update the player
-# to the GPUI version used by gpui-kit.
-gpui-video-player = "=0.1.2"
+# Keep the player fork pinned while we update it to the GPUI version used by
+# gpui-kit.
+gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "62c8252867258d62fdd6bdd22e000a16029e0fd5" }
 
 # Async + networking
 # wreq is used instead of reqwest for plugin-facing HTTP so Magpie can match
