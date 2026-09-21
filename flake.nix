@@ -39,6 +39,7 @@
           freetype
           glib
           gtk3
+          webkitgtk_4_1
           libxkbcommon
           wayland
           xkeyboard_config

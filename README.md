@@ -28,6 +28,10 @@ Magpie uses `gpui-kit` and `gpui-shell` from the same pinned Git revision of Lon
 
 The dependency must remain on the GPUI Kit Git workspace: the crates.io package with the name `gpui-shell` is a separate binary and is not the runtime library.
 
+## Browser/WebView dependencies
+
+Magpie pins `gpui-wry` to the same GPUI Kit revision as `gpui-kit` and `gpui-shell`. On Linux, the development flake provides WebKitGTK 4.1 alongside GTK3, GLib, X11, and Wayland. See [docs/browser-backend.md](docs/browser-backend.md) for the selected stack and its capability boundary.
+
 ## HTTP and GrayJay impersonation
 
 Magpie uses `wreq` and `wreq-util` for plugin-facing HTTP. This lets the GrayJay compatibility layer reproduce browser TLS, HTTP/1, HTTP/2, header, and platform fingerprints when a plugin asks for the optional `HttpImp` package.
