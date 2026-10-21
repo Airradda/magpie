@@ -24,9 +24,9 @@ cargo build
 
 ## GPUI CE and JavaScript
 
-Magpie is moving to GPUI Community Edition directly. The target UI crates are `gpui-ce` 0.2.2, imported as `gpui`, and `gpui_ce_platform` 0.1.0, both pinned to revision `9a82fba4e5f1f9194a5489b7a417d164083dd67a`. Linux Wayland is the primary platform and the platform crate keeps X11 enabled.
+Magpie uses GPUI Community Edition directly. The UI crates are `gpui-ce` 0.2.2, imported as `gpui`, and `gpui_ce_platform` 0.1.0, both pinned to revision `9a82fba4e5f1f9194a5489b7a417d164083dd67a`. Linux Wayland is the primary platform and the platform crate keeps X11 enabled. `src/main.rs` opens a small CE window so the root application checks against that stack.
 
-The JavaScript host is standalone `rquickjs` 0.11.0 with its `full` feature. It does not receive GPUI objects. The old Longbridge GPUI Kit manifest entries are temporary while the Airradda video-player fork is ported to the same CE family. [The migration handoff](docs/ce-migration-handoff.md) records the atomic manifest and lockfile change that follows that port.
+Magpie pins standalone `rquickjs` 0.11.0 with its `full` feature for later plugin-host work. That work must not expose GPUI objects. Magpie has no `gpui-kit`, `gpui-shell`, or Longbridge QuickJS compatibility patch.
 
 ## Browser/WebView dependencies
 
@@ -42,7 +42,7 @@ The current plugin behavior and planned GrayJay-to-wreq mappings are documented 
 
 ## gpui-video-player development
 
-The Airradda `gpui-video-player` fork must be pinned to its reviewed CE port commit before the root application moves to CE. The migration does not use a local path or a substitute player revision. Hardware decoding, color conversion, and playback runtime work remain separate.
+Magpie pins the Airradda fork to published CE-port commit `d7b93788633994573116703dc9c1d1064b35bc56`. The player uses the same CE revision as Magpie and no local path. Hardware decoding, color conversion, and playback runtime work remain separate.
 
 ## What the flake provides
 
