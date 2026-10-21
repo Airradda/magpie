@@ -1,36 +1,22 @@
 # Browser backend
 
-Magpie's selected Linux browser stack is pinned to the GPUI Kit revision used by the application UI and JavaScript host:
+Magpie's browser direction is independent from GPUI CE. The selected candidate is `wry` 0.57.0 with its Linux `os-webview` and `x11` features. It uses GTK3, GLib, and WebKitGTK 4.1 on Linux. The Nix flake supplies those native libraries.
 
-| Layer | Selection |
-| --- | --- |
-| GPUI integration | `gpui-wry` 0.6.4 from Longbridge's `gpui-kit` revision `3c387ae0a3e9b14ee39fe98be2b51a882800aa16` |
-| Native WebView backend | `lb-wry` 0.53.3, selected by `gpui-wry` |
-| Linux toolkit | GTK3 and GLib |
-| Linux WebView engine | WebKitGTK 4.1 (`webkit2gtk-4.1`, JavaScriptCore 4.1, libsoup 3) |
-| GPUI family | `gpui-pre` 0.3.5 and its aligned platform crates |
+The browser adapter owns every Wry and WebView object. GPUI CE sends browser commands to that adapter and receives browser-domain events. Do not pass a CE `Window`, `Entity`, `Context`, or element into the adapter.
 
-The dependency and native-library selection is reproducible through `Cargo.lock` and `flake.nix`. WebKitGTK 4.0 is not used; current nixpkgs removes it in favor of the 4.1 stack.
+`gpui-wry`, `lb-wry`, and the Longbridge `gpui-pre` family are not part of the target graph. They bind to incompatible GPUI types and must leave with the old GPUI Kit dependencies.
 
-The lockfile deliberately keeps the aligned GPUI family at 0.3.5. A plain `cargo generate-lockfile` may float the compatible-looking `^0.3.5` requirements to 0.3.6, whose API is not compatible with this GPUI Kit revision. Preserve the 0.3.5 family when updating dependencies until the GPUI Kit pin moves.
+## What the selection proves
 
-## What the selected crates provide
+The pinned package versions resolve and compile together in the CE stack probe. That gives us a reproducible native package selection. It does not show a WebView window or embedded CE content.
 
-The pinned `gpui-wry` crate wraps a native Wry WebView as a GPUI element. Its API provides:
+Wry can use raw window handles for X11. Its Wayland route uses a GTK container through `WebViewBuilderExtUnix::build_gtk`. GPUI CE owns its Linux windows and does not expose a GTK container or a GLib event-loop hook. An adapter-owned Wry window may be useful for the first Linux spike, but it does not prove in-window composition.
 
-- WebView layout, visibility, focus, and lifetime management inside a GPUI window.
-- URL navigation and JavaScript evaluation through the underlying Wry WebView.
-- An owned raw Wry handle for capabilities that are not part of the GPUI wrapper.
+## Still to prove
 
-The dependency is compiled and linked successfully inside Magpie's Nix development shell. This validates the package and native-library selection, not a running WebView session.
+- `BrowserSession` ownership, UI-thread lifecycle, and event-loop integration.
+- Navigation, JavaScript evaluation, cookie persistence, and a per-plugin data directory.
+- Request observation, including headers and subresources. Wry's navigation handler alone does not establish that contract.
+- Wayland behavior and any path to CE composition.
 
-## Deliberate follow-up work
-
-The selected stack does not by itself complete the Grayjay browser contract. The following remain in the browser tasks:
-
-- Define `BrowserSession` around the UI-thread-local WebView lifecycle.
-- Prove event-loop integration, navigation, JavaScript execution, cookies, and profile persistence on Linux.
-- Determine whether request observation and `headersToFind` require native WebKitGTK hooks beyond Wry's portable API.
-- Keep credentials and retained browser objects isolated per plugin.
-
-The native integration spike should record which of these capabilities are available on Linux before the abstraction is treated as cross-platform.
+The later browser spike must report observed runtime behavior before Magpie treats these capabilities as available.

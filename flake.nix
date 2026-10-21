@@ -32,7 +32,7 @@
         ];
 
         linuxLibraries = with pkgs; [
-          # GPUI / Linux desktop
+          # GPUI CE and the separate Linux browser candidate
           alsa-lib
           dbus
           fontconfig
