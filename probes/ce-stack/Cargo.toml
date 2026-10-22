@@ -1,0 +1,21 @@
+[workspace]
+members = ["."]
+resolver = "3"
+
+[package]
+name = "magpie-ce-stack-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# GPUI CE publishes package `gpui-ce`, whose library is imported as `gpui`.
+gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.2.2", default-features = false }
+gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.1.0", features = ["wayland", "x11"] }
+
+# This is a separate JavaScript host. It has no dependency on a GPUI type.
+rquickjs = { version = "=0.11.0", features = ["full"] }
+
+# Package-resolution pin for the browser spike. The probe intentionally does
+# not create a WebView: CE has no validated Wry window adapter yet.
+wry = { version = "=0.57.0", default-features = false, features = ["os-webview", "x11"] }

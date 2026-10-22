@@ -24,13 +24,15 @@ cargo build
 
 ## GPUI CE and JavaScript
 
-Magpie uses GPUI Community Edition directly. The UI crates are `gpui-ce` 0.2.2, imported as `gpui`, and `gpui_ce_platform` 0.1.0, both pinned to revision `9a82fba4e5f1f9194a5489b7a417d164083dd67a`. Linux Wayland is the primary platform and the platform crate keeps X11 enabled. `src/main.rs` opens a small CE window so the root application checks against that stack.
+Magpie uses GPUI Community Edition directly. The UI crates are `gpui-ce` 0.2.2, imported as `gpui`, and `gpui_ce_platform` 0.1.0, both pinned to revision `9a82fba4e5f1f9194a5489b7a417d164083dd67a`. Linux Wayland is the primary platform and the platform crate keeps X11 enabled. `src/main.rs` contains a small CE window entry point, so the root application compiles against that stack.
 
 Magpie pins standalone `rquickjs` 0.11.0 with its `full` feature for later plugin-host work. That work must not expose GPUI objects. Magpie has no `gpui-kit`, `gpui-shell`, or Longbridge QuickJS compatibility patch.
 
 ## Browser/WebView dependencies
 
-The browser candidate is standalone `wry` 0.57.0. A later adapter owns Wry and exposes a browser-domain boundary to GPUI CE. It is not a GPUI element, and the current selection does not prove embedding, cookies, request observation, JavaScript evaluation, or an event-loop integration. On Linux, the development flake provides WebKitGTK 4.1 alongside GTK3, GLib, X11, and Wayland. See [docs/browser-backend.md](docs/browser-backend.md).
+The browser candidate is standalone `wry` 0.57.0. A later adapter owns Wry and exposes a browser-domain boundary to GPUI CE. It is not a GPUI element, and the current selection does not prove embedding, cookies, request observation, JavaScript evaluation, or an event-loop integration. On Linux, the development flake provides WebKitGTK 4.1 alongside GTK3, GLib, X11, and Wayland. See [docs/browser-backend.md](docs/browser-backend.md) and [docs/ce-stack.md](docs/ce-stack.md).
+
+The nested [CE stack probe](probes/ce-stack) retains independent build, package-resolution, and QuickJS-retention evidence. It is not a substitute for the root application's locked check and test.
 
 ## HTTP and GrayJay impersonation
 
@@ -47,7 +49,7 @@ Magpie pins the Airradda fork to published CE-port commit `d7b937886339945731167
 ## What the flake provides
 
 - Current stable Rust, rust-analyzer, rustfmt, and clippy
-- GPUI CE Linux native dependencies for Wayland and X11
+- GPUI CE and browser-spike Linux native dependencies for Wayland and X11
 - Vulkan loader and libva
 - GStreamer core, base, good, bad, and libav plugins
 - SQLite, OpenSSL, and zstd
