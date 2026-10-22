@@ -59,7 +59,11 @@ At Wry 0.57.0, `WebContext::new(Some(plugin_data_dir))` and the WebView cookie m
 
 ## Validation and native requirements
 
-The checked artifact is [the nested probe](../probes/ce-stack). It has its own manifest and lockfile, so it does not resolve the old root graph. CE declares Rust 1.95 as its minimum. The development shell used for this check provided Rust 1.98.1, GTK3, GLib, WebKitGTK 4.1, X11, Wayland, `libxkbcommon`, fontconfig, EGL/Vulkan loader, and pkg-config. Wry's selected Linux package also expects WebKitGTK 4.1 and GTK3.
+The checked artifact is [the nested probe](../probes/ce-stack). It has its own manifest and lockfile, so it does not resolve the old root graph.
+
+Rust 1.98.1 is the only toolchain tested with the locked probe. The pinned [CE package manifest](https://github.com/gpui-ce/gpui-ce/blob/9a82fba4e5f1f9194a5489b7a417d164083dd67a/crates/gpui/Cargo.toml#L14) declares `rust-version = "1.95"`. The full probe dependency graph has not been validated on that version and has no verified minimum supported Rust version.
+
+The development shell provided GTK3, GLib, WebKitGTK 4.1, X11, Wayland, `libxkbcommon`, fontconfig, EGL/Vulkan loader, and pkg-config. Wry's selected Linux package also expects WebKitGTK 4.1 and GTK3.
 
 Run these from the repository root in Nushell. Clearing the two Nix compiler-flag variables inside the development shell avoids this environment's `collect2: Argument list too long` failure. A normal writable Cargo cache is fine; the temporary cache line is useful in restricted containers.
 
