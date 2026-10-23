@@ -4,7 +4,11 @@
 
 ## Lifecycle
 
-`PluginRuntime::load` creates the host, injects mutable global `source` and `config` values, and runs one classic JavaScript script. It then retains the resulting `source` object. `enable` calls `source.enable(config)`. Calls to source methods require the enabled state. `disable` calls `source.disable()`. `unload` consumes the public runtime and disables an active plugin. If returned values still exist, they keep the private host alive until their own persistent values drop. The host then drops its values, context, and runtime in that order.
+`PluginRuntime::load` creates the host, injects mutable global `source` and `config` values, and runs one classic JavaScript script. It then retains the resulting `source` object. `enable` calls `source.enable(config)`. Calls to source methods require the enabled state. `disable` calls `source.disable()`. If that callback fails, the runtime remains enabled and the caller can retry `disable`.
+
+`unload` consumes the public runtime and disables an active plugin. If its disable callback fails, `unload` still consumes the runtime, so a caller that needs to handle or retry that failure must call `disable` before `unload`. Dropping `PluginRuntime` without calling `disable` or `unload` releases native memory but does not call `source.disable()`.
+
+`PluginValue` borrows its `PluginRuntime`, so callers must drop retained values before calling `unload`. The host drops its values, context, and runtime in that order.
 
 This follows the Grayjay plugin declarations, which define `source.enable(config)` and `source.disable()`, and Grayjay's plugin development guide, which shows scripts assigning `source.enable`.
 

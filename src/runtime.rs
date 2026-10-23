@@ -105,15 +105,21 @@ struct PluginHost {
     runtime: Runtime,
 }
 
+/// A loaded plugin runtime.
+///
+/// Call [`Self::disable`] or [`Self::unload`] to run lifecycle callbacks.
+/// Dropping this value only releases native resources and does not call
+/// `source.disable()`.
 pub struct PluginRuntime {
     host: Rc<PluginHost>,
 }
 
 /// A JavaScript value retained by a particular [`PluginRuntime`].
 ///
-/// The lifetime prevents this value from safely outliving its host. It retains
-/// the native QuickJS value, so object identity and callable properties survive
-/// later host entries and garbage collection.
+/// The lifetime borrows the runtime, so callers must drop retained values before
+/// consuming that runtime with [`PluginRuntime::unload`]. This retains the native
+/// QuickJS value, so object identity and callable properties survive later host
+/// entries and garbage collection.
 #[derive(Clone)]
 pub struct PluginValue<'runtime> {
     value: Persistent<Value<'static>>,
@@ -207,6 +213,8 @@ impl PluginRuntime {
     }
 
     /// Call `source.disable()`.
+    ///
+    /// If the callback fails, the runtime remains enabled and the caller can retry.
     pub fn disable(&mut self) -> Result<(), PluginError> {
         self.require_enabled()?;
         self.invoke("source.disable", &self.host.source, "disable", &[])?;
@@ -214,11 +222,10 @@ impl PluginRuntime {
         Ok(())
     }
 
-    /// Dispose the plugin host after disabling an enabled plugin.
+    /// Consume the plugin host after disabling an enabled plugin.
     ///
-    /// Releasing the runtime disables an active plugin. Retained values keep the
-    /// private host alive until they are dropped, then QuickJS values disappear
-    /// before their context and runtime.
+    /// If the disable callback fails, this method still consumes the runtime. Call
+    /// [`Self::disable`] first when the caller needs to handle or retry that error.
     pub fn unload(mut self) -> Result<(), PluginError> {
         if self.state() == PluginState::Enabled {
             self.disable()?;
