@@ -1,39 +1,86 @@
 # Browser session
 
-`magpie::browser` defines the app-facing browser contract. It contains no
-GPUI CE, Wry, GTK, WebKitGTK, WebView2, or WKWebView types. A native adapter
-will implement `BrowserSessionFactory` and `BrowserSession` later.
+`magpie::browser` is the app-facing browser contract. It contains no GPUI CE,
+Wry, GTK, WebKitGTK, WebView2, or WKWebView types. A native adapter will later
+implement `BrowserSessionFactory` and `BrowserSession` on its UI thread.
 
-Each `BrowserSessionOptions` contains one `BrowserProfile`. The profile's
-`PluginProfileId` scopes the session. An adapter must not share a cookie jar,
-native data directory, or WebView context between different profile IDs. An
-`Ephemeral` profile has no persistence requirement. `Persistent { data_dir }`
-requests a per-plugin persistent store. It only succeeds when
-`PersistentProfileStorage` appears in the reported capabilities.
+## Capabilities and opening
 
-The contract deliberately does not assume that every backend can do every
-job. `BrowserCapabilities` identifies support for cookie access, JavaScript
-evaluation, user-agent configuration, persistent storage, and request
-observation. Commands for an unavailable feature return
-`BrowserError::Unsupported`. For request observation, that means an adapter
-must reject the command if it cannot supply the requested request or response
-header scope. A navigation callback alone does not satisfy this contract.
+Ask `BrowserSessionFactory::capabilities` before opening a session. The factory
+reports options it can honor at construction time, then `open` either honors
+every requested option or returns `BrowserError::Unsupported`. It never drops
+an option silently.
 
-`next_event` is non-blocking, so a CE adapter can call it from its own UI-loop
-integration. Events only use browser-domain values such as URLs, headers, and
-JSON. They never contain a CE window, entity, context, or element.
+`user_agent` is an open-time option. A Wry adapter can configure it on the
+builder, but Wry 0.57 has no post-open WebView setter. There is therefore no
+dynamic `set_user_agent` command. A backend without construction-time
+user-agent support rejects an open request with
+`Unsupported(UserAgentConfiguration)`.
 
-`close` is idempotent. The adapter releases its native WebView and event-loop
-resources, emits one `Closed` event, and rejects later commands with
-`BrowserError::Closed`. This is a session-lifecycle contract, not proof that a
-specific native backend can embed in a CE window or persist its profile.
+The synchronous cookie methods are only available when a backend can satisfy
+them without blocking or pumping a nested UI loop. In particular, a later Wry
+adapter must advertise `CookieAccess` only after it has a real safe path for
+the pinned backend. The contract does not turn an asynchronous native callback
+into a blocking cookie call.
 
-The interface puts no `Send` or `Sync` bound on a factory, session, callback,
-or future. That leaves native WebViews and GTK/GLib-backed implementations on
-their required UI thread.
+## JavaScript completion
 
-The shape covers the Grayjay browser-related needs visible in its public
-desktop source: URL-dependent browser state, navigator/user-agent behavior,
-and JavaScript-driven browser simulation. It does not copy that simulator or
-claim that a real WebView provides its fingerprinting behavior. See the
-[upstream browser builder](https://github.com/futo-org/Grayjay.Desktop/blob/master/Grayjay.ClientServer/Browser/BrowserSimulatorBuilder.cs).
+`evaluate_javascript` starts an evaluation and returns a
+`JavaScriptEvaluationId`. It does not wait for a JavaScript value. The adapter
+emits `JavaScriptFinished` or `JavaScriptFailed` through `next_event` once its
+backend callback runs. Evaluation IDs are never reused during a session.
+
+This matches Wry 0.57's callback-based script evaluation and avoids blocking
+the UI thread or entering a nested event loop. Closing a session drops pending
+evaluation completions.
+
+## Profiles and persistent storage
+
+Each session has one `BrowserProfile`. Plugin identifiers must be non-empty,
+lowercase ASCII file-name components using `a-z`, `0-9`, `.`, `_`, and `-`.
+This rejects path separators and traversal names.
+
+`ProfileStorage::Persistent { root_dir }` is a root, not a final browser data
+directory. `BrowserProfile::persistent_data_dir` derives the final path as
+`root_dir / plugin_id`; the root must be absolute. Before opening a native
+profile, an adapter must canonicalize the usable root, derive this child path,
+and claim that canonical location and its native WebView context exclusively.
+It rejects an already-bound location with `PersistentProfileInUse`. A second
+open for the same plugin therefore fails until the first session closes. Two
+valid plugin IDs map to different child paths.
+
+This makes the collision and concurrent-use policy part of the contract. The
+mock tests cover the derivation and claim behavior. They do not prove native
+cookie, credential, or storage isolation. The eventual native adapter still
+owns filesystem creation, canonicalization failure handling, context lifetime,
+and platform storage behavior.
+
+## Request observation and lifecycle
+
+Observer IDs are monotonically assigned and never reused in a session.
+Stopping an observer discards events already queued for that ID and drops any
+later native callbacks for it. `HeaderCapture::Named` compares HTTP field names
+with ASCII case-insensitive matching. An adapter must reject observation when
+it cannot provide the requested request or response header scope.
+
+`next_event` is non-blocking. `close` is idempotent, drops all pending native
+callbacks and queued events, then emits one `Closed` event. All later commands
+return `BrowserError::Closed`, except `next_event`, which remains available to
+drain that one `Closed` event and then returns `Ok(None)`.
+
+The interface puts no `Send` or `Sync` bound on factories, sessions,
+callbacks, or futures. It leaves GTK/GLib and native WebViews on their required
+UI thread.
+
+## Current status
+
+The repository implements the contract helpers and a deferred-completion mock.
+It has no native WebView, authentication/header capture, or production caller
+yet. Native Wry behavior, persistent browser state, and request capture need
+adapter-level tests when that work lands.
+
+The shape covers Grayjay's public desktop browser needs, including URL-scoped
+state, navigator/user-agent behavior, and JavaScript-driven browser simulation.
+It does not copy that simulator or claim that a real WebView provides its
+fingerprinting behavior. See the [upstream browser
+builder](https://github.com/futo-org/Grayjay.Desktop/blob/master/Grayjay.ClientServer/Browser/BrowserSimulatorBuilder.cs).

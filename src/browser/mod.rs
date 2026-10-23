@@ -15,7 +15,15 @@ use url::Url;
 pub trait BrowserSessionFactory {
     type Session: BrowserSession;
 
+    /// Features this factory can honor while opening a session. In particular,
+    /// `UserAgentConfiguration` applies to `BrowserSessionOptions::user_agent`.
+    fn capabilities(&self) -> BrowserCapabilities;
+
     /// Opens one session for exactly one plugin profile.
+    ///
+    /// A factory must reject an unsupported open-time option rather than
+    /// silently ignoring it. It must also reject a persistent profile that is
+    /// already bound to another open session.
     fn open(&mut self, options: BrowserSessionOptions) -> BrowserResult<Self::Session>;
 }
 
@@ -24,7 +32,8 @@ pub trait BrowserSessionFactory {
 /// Implementers report their supported features through [`Self::capabilities`]
 /// and return [`BrowserError::Unsupported`] for every unavailable operation.
 /// `close` releases the native view and makes all later commands fail with
-/// [`BrowserError::Closed`]. It is safe to call more than once.
+/// [`BrowserError::Closed`], except [`Self::next_event`], which drains the sole
+/// `Closed` event. It is safe to call more than once.
 pub trait BrowserSession {
     fn profile(&self) -> &BrowserProfile;
     fn capabilities(&self) -> BrowserCapabilities;
@@ -37,8 +46,7 @@ pub trait BrowserSession {
     fn evaluate_javascript(
         &mut self,
         request: JavaScriptRequest,
-    ) -> BrowserResult<JavaScriptResult>;
-    fn set_user_agent(&mut self, user_agent: UserAgent) -> BrowserResult<()>;
+    ) -> BrowserResult<JavaScriptEvaluationId>;
     fn start_request_observation(
         &mut self,
         options: RequestObservationOptions,
@@ -63,6 +71,12 @@ pub enum BrowserError {
     Backend(String),
     #[error("invalid browser command: {0}")]
     InvalidCommand(String),
+    #[error("invalid plugin profile identifier: {0}")]
+    InvalidPluginProfileId(String),
+    #[error("invalid persistent profile storage: {0}")]
+    InvalidPersistentProfileStorage(String),
+    #[error("persistent profile is already bound: {0:?}")]
+    PersistentProfileInUse(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,12 +88,15 @@ pub enum BrowserLifecycle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserSessionOptions {
     pub profile: BrowserProfile,
+    /// Applied while opening the native WebView. Backends that cannot set it
+    /// during construction return `Unsupported(UserAgentConfiguration)`.
     pub user_agent: Option<UserAgent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserProfile {
-    /// A stable plugin-owned identifier. It scopes cookies and storage.
+    /// A stable lowercase ASCII plugin-owned identifier. It scopes cookies and
+    /// persistent storage.
     pub plugin_id: PluginProfileId,
     pub storage: ProfileStorage,
 }
@@ -87,10 +104,52 @@ pub struct BrowserProfile {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PluginProfileId(pub String);
 
+impl PluginProfileId {
+    /// Valid identifiers are non-empty lowercase ASCII file-name components:
+    /// `a-z`, `0-9`, `.`, `_`, and `-`. At least one alphanumeric character is
+    /// required, so `.` and `..` are rejected.
+    pub fn validate(&self) -> BrowserResult<()> {
+        let valid = !self.0.is_empty()
+            && self.0.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-')
+            })
+            && self.0.bytes().any(|byte| byte.is_ascii_alphanumeric());
+        if valid {
+            Ok(())
+        } else {
+            Err(BrowserError::InvalidPluginProfileId(self.0.clone()))
+        }
+    }
+}
+
+impl BrowserProfile {
+    /// Resolves the plugin-owned child directory requested for persistent
+    /// storage. Native factories must canonicalize the root and claim the
+    /// resulting directory exclusively while the session is open.
+    pub fn persistent_data_dir(&self) -> BrowserResult<Option<PathBuf>> {
+        let ProfileStorage::Persistent { root_dir } = &self.storage else {
+            return Ok(None);
+        };
+        self.plugin_id.validate()?;
+        if !root_dir.is_absolute() {
+            return Err(BrowserError::InvalidPersistentProfileStorage(format!(
+                "persistent root must be absolute: {}",
+                root_dir.display()
+            )));
+        }
+        Ok(Some(root_dir.join(&self.plugin_id.0)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileStorage {
     Ephemeral,
-    Persistent { data_dir: PathBuf },
+    /// The factory derives a child directory from `PluginProfileId`.
+    Persistent {
+        root_dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -169,6 +228,11 @@ pub struct JavaScriptRequest {
     pub source: String,
 }
 
+/// Identifies a JavaScript evaluation initiated by one session. IDs are never
+/// reused during that session's lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JavaScriptEvaluationId(pub u64);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum JavaScriptResult {
     Json(Value),
@@ -193,6 +257,20 @@ pub enum HeaderCapture {
     All,
 }
 
+impl HeaderCapture {
+    /// Tests an HTTP field name using ASCII case-insensitive matching, as HTTP
+    /// field names require. `All` matches every name and `None` matches none.
+    pub fn matches(&self, field_name: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Named(names) => names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(field_name)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     pub name: String,
@@ -212,6 +290,14 @@ pub enum BrowserEvent {
     NavigationFailed {
         navigation: NavigationId,
         url: Url,
+        message: String,
+    },
+    JavaScriptFinished {
+        evaluation: JavaScriptEvaluationId,
+        result: JavaScriptResult,
+    },
+    JavaScriptFailed {
+        evaluation: JavaScriptEvaluationId,
         message: String,
     },
     RequestObserved {
@@ -248,19 +334,25 @@ pub struct ObservedRequest {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::{
+        cell::RefCell,
+        collections::{BTreeSet, VecDeque},
+        rc::Rc,
+    };
 
     use super::*;
     use serde_json::json;
 
     struct MockBackend {
         capabilities: BrowserCapabilities,
+        persistent_profile_claims: Rc<RefCell<BTreeSet<PathBuf>>>,
     }
 
     impl MockBackend {
         fn new(capabilities: impl IntoIterator<Item = BrowserCapability>) -> Self {
             Self {
                 capabilities: BrowserCapabilities::new(capabilities),
+                persistent_profile_claims: Rc::default(),
             }
         }
     }
@@ -268,7 +360,21 @@ mod tests {
     impl BrowserSessionFactory for MockBackend {
         type Session = MockSession;
 
+        fn capabilities(&self) -> BrowserCapabilities {
+            self.capabilities.clone()
+        }
+
         fn open(&mut self, options: BrowserSessionOptions) -> BrowserResult<Self::Session> {
+            options.profile.plugin_id.validate()?;
+            if options.user_agent.is_some()
+                && !self
+                    .capabilities
+                    .supports(BrowserCapability::UserAgentConfiguration)
+            {
+                return Err(BrowserError::Unsupported(
+                    BrowserCapability::UserAgentConfiguration,
+                ));
+            }
             if matches!(options.profile.storage, ProfileStorage::Persistent { .. })
                 && !self
                     .capabilities
@@ -279,24 +385,49 @@ mod tests {
                 ));
             }
 
+            let persistent_profile_claim = options.profile.persistent_data_dir()?;
+            if let Some(path) = &persistent_profile_claim {
+                if !self
+                    .persistent_profile_claims
+                    .borrow_mut()
+                    .insert(path.clone())
+                {
+                    return Err(BrowserError::PersistentProfileInUse(path.clone()));
+                }
+            }
+
             Ok(MockSession {
                 profile: options.profile,
+                user_agent: options.user_agent,
                 capabilities: self.capabilities.clone(),
                 cookies: Vec::new(),
                 lifecycle: BrowserLifecycle::Open,
                 events: VecDeque::new(),
                 next_navigation: 1,
+                next_javascript_evaluation: 1,
+                pending_javascript: BTreeSet::new(),
+                next_observer: 1,
+                observers: BTreeSet::new(),
+                persistent_profile_claim,
+                persistent_profile_claims: Rc::clone(&self.persistent_profile_claims),
             })
         }
     }
 
     struct MockSession {
         profile: BrowserProfile,
+        user_agent: Option<UserAgent>,
         capabilities: BrowserCapabilities,
         cookies: Vec<BrowserCookie>,
         lifecycle: BrowserLifecycle,
         events: VecDeque<BrowserEvent>,
         next_navigation: u64,
+        next_javascript_evaluation: u64,
+        pending_javascript: BTreeSet<JavaScriptEvaluationId>,
+        next_observer: u64,
+        observers: BTreeSet<ObserverId>,
+        persistent_profile_claim: Option<PathBuf>,
+        persistent_profile_claims: Rc<RefCell<BTreeSet<PathBuf>>>,
     }
 
     impl MockSession {
@@ -309,6 +440,43 @@ mod tests {
             } else {
                 Err(BrowserError::Unsupported(capability))
             }
+        }
+
+        fn release_persistent_profile_claim(&mut self) {
+            if let Some(path) = self.persistent_profile_claim.take() {
+                self.persistent_profile_claims.borrow_mut().remove(&path);
+            }
+        }
+
+        fn complete_javascript(
+            &mut self,
+            evaluation: JavaScriptEvaluationId,
+            result: Result<JavaScriptResult, String>,
+        ) {
+            if self.lifecycle == BrowserLifecycle::Open
+                && self.pending_javascript.remove(&evaluation)
+            {
+                self.events.push_back(match result {
+                    Ok(result) => BrowserEvent::JavaScriptFinished { evaluation, result },
+                    Err(message) => BrowserEvent::JavaScriptFailed {
+                        evaluation,
+                        message,
+                    },
+                });
+            }
+        }
+
+        fn queue_request_observed(&mut self, observer: ObserverId, event: RequestEvent) {
+            if self.lifecycle == BrowserLifecycle::Open && self.observers.contains(&observer) {
+                self.events
+                    .push_back(BrowserEvent::RequestObserved { observer, event });
+            }
+        }
+    }
+
+    impl Drop for MockSession {
+        fn drop(&mut self) {
+            self.release_persistent_profile_claim();
         }
     }
 
@@ -357,18 +525,13 @@ mod tests {
 
         fn evaluate_javascript(
             &mut self,
-            request: JavaScriptRequest,
-        ) -> BrowserResult<JavaScriptResult> {
+            _request: JavaScriptRequest,
+        ) -> BrowserResult<JavaScriptEvaluationId> {
             self.require(BrowserCapability::JavaScriptEvaluation)?;
-            if request.source == "document.cookie" {
-                Ok(JavaScriptResult::Json(json!("mock-cookie")))
-            } else {
-                Ok(JavaScriptResult::Undefined)
-            }
-        }
-
-        fn set_user_agent(&mut self, _user_agent: UserAgent) -> BrowserResult<()> {
-            self.require(BrowserCapability::UserAgentConfiguration)
+            let evaluation = JavaScriptEvaluationId(self.next_javascript_evaluation);
+            self.next_javascript_evaluation += 1;
+            self.pending_javascript.insert(evaluation);
+            Ok(evaluation)
         }
 
         fn start_request_observation(
@@ -376,23 +539,37 @@ mod tests {
             _options: RequestObservationOptions,
         ) -> BrowserResult<ObserverId> {
             self.require(BrowserCapability::RequestObservation)?;
-            Ok(ObserverId(1))
+            let observer = ObserverId(self.next_observer);
+            self.next_observer += 1;
+            self.observers.insert(observer);
+            Ok(observer)
         }
 
-        fn stop_request_observation(&mut self, _observer: ObserverId) -> BrowserResult<()> {
-            self.require(BrowserCapability::RequestObservation)
+        fn stop_request_observation(&mut self, observer: ObserverId) -> BrowserResult<()> {
+            self.require(BrowserCapability::RequestObservation)?;
+            if !self.observers.remove(&observer) {
+                return Err(BrowserError::InvalidCommand(format!(
+                    "request observer {} is not active",
+                    observer.0
+                )));
+            }
+            self.events.retain(|event| {
+                !matches!(event, BrowserEvent::RequestObserved { observer: queued, .. } if *queued == observer)
+            });
+            Ok(())
         }
 
         fn next_event(&mut self) -> BrowserResult<Option<BrowserEvent>> {
-            if self.lifecycle == BrowserLifecycle::Closed {
-                return Ok(self.events.pop_front());
-            }
             Ok(self.events.pop_front())
         }
 
         fn close(&mut self) -> BrowserResult<()> {
             if self.lifecycle == BrowserLifecycle::Open {
                 self.lifecycle = BrowserLifecycle::Closed;
+                self.pending_javascript.clear();
+                self.observers.clear();
+                self.events.clear();
+                self.release_persistent_profile_claim();
                 self.events.push_back(BrowserEvent::Closed);
             }
             Ok(())
@@ -454,7 +631,6 @@ mod tests {
         let mut backend = MockBackend::new([
             BrowserCapability::Navigation,
             BrowserCapability::JavaScriptEvaluation,
-            BrowserCapability::UserAgentConfiguration,
         ]);
         let mut session = backend.open(options("youtube")).unwrap();
         let url = Url::parse("https://example.com/login").unwrap();
@@ -466,17 +642,63 @@ mod tests {
             session.next_event().unwrap(),
             Some(BrowserEvent::NavigationStarted { navigation, url })
         );
-        assert_eq!(
-            session
-                .evaluate_javascript(JavaScriptRequest {
-                    source: "document.cookie".into(),
-                })
-                .unwrap(),
-            JavaScriptResult::Json(json!("mock-cookie"))
-        );
-        session
-            .set_user_agent(UserAgent("Magpie test agent".into()))
+        let evaluation = session
+            .evaluate_javascript(JavaScriptRequest {
+                source: "document.cookie".into(),
+            })
             .unwrap();
+        assert_eq!(session.next_event().unwrap(), None);
+
+        session.complete_javascript(evaluation, Ok(JavaScriptResult::Json(json!("mock-cookie"))));
+        assert_eq!(
+            session.next_event().unwrap(),
+            Some(BrowserEvent::JavaScriptFinished {
+                evaluation,
+                result: JavaScriptResult::Json(json!("mock-cookie")),
+            })
+        );
+
+        let failed = session
+            .evaluate_javascript(JavaScriptRequest {
+                source: "throw new Error('test')".into(),
+            })
+            .unwrap();
+        session.complete_javascript(failed, Err("test failure".into()));
+        assert_eq!(
+            session.next_event().unwrap(),
+            Some(BrowserEvent::JavaScriptFailed {
+                evaluation: failed,
+                message: "test failure".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn user_agent_is_an_open_time_capability() {
+        let mut backend = MockBackend::new([]);
+        let mut requested = options("youtube");
+        requested.user_agent = Some(UserAgent("Magpie test agent".into()));
+
+        assert!(
+            !backend
+                .capabilities()
+                .supports(BrowserCapability::UserAgentConfiguration)
+        );
+        assert!(matches!(
+            backend.open(requested),
+            Err(BrowserError::Unsupported(
+                BrowserCapability::UserAgentConfiguration
+            ))
+        ));
+
+        let mut supported = MockBackend::new([BrowserCapability::UserAgentConfiguration]);
+        let mut requested = options("youtube");
+        requested.user_agent = Some(UserAgent("Magpie test agent".into()));
+        let session = supported.open(requested).unwrap();
+        assert_eq!(
+            session.user_agent,
+            Some(UserAgent("Magpie test agent".into()))
+        );
     }
 
     #[test]
@@ -523,5 +745,73 @@ mod tests {
             patreon.profile().plugin_id,
             PluginProfileId("patreon".into())
         );
+    }
+
+    #[test]
+    fn persistent_profiles_use_validated_plugin_children_and_exclusive_claims() {
+        let root = PathBuf::from("/tmp/magpie-browser-profiles");
+        let mut backend = MockBackend::new([BrowserCapability::PersistentProfileStorage]);
+        let persistent = |plugin_id: &str| BrowserSessionOptions {
+            profile: BrowserProfile {
+                plugin_id: PluginProfileId(plugin_id.into()),
+                storage: ProfileStorage::Persistent {
+                    root_dir: root.clone(),
+                },
+            },
+            user_agent: None,
+        };
+
+        let mut youtube = backend.open(persistent("youtube")).unwrap();
+        assert_eq!(
+            youtube.profile().persistent_data_dir().unwrap(),
+            Some(root.join("youtube"))
+        );
+        assert!(matches!(
+            backend.open(persistent("youtube")),
+            Err(BrowserError::PersistentProfileInUse(path)) if path == root.join("youtube")
+        ));
+        youtube.close().unwrap();
+        backend.open(persistent("youtube")).unwrap();
+
+        let invalid = BrowserProfile {
+            plugin_id: PluginProfileId("../youtube".into()),
+            storage: ProfileStorage::Persistent { root_dir: root },
+        };
+        assert_eq!(
+            invalid.persistent_data_dir(),
+            Err(BrowserError::InvalidPluginProfileId("../youtube".into()))
+        );
+    }
+
+    #[test]
+    fn stopped_observers_drop_queued_and_later_callbacks() {
+        let mut backend = MockBackend::new([BrowserCapability::RequestObservation]);
+        let mut session = backend.open(options("youtube")).unwrap();
+        let observation = RequestObservationOptions {
+            request_headers: HeaderCapture::All,
+            response_headers: HeaderCapture::None,
+        };
+        let first = session
+            .start_request_observation(observation.clone())
+            .unwrap();
+        let second = session.start_request_observation(observation).unwrap();
+        assert_eq!((first, second), (ObserverId(1), ObserverId(2)));
+
+        let event = RequestEvent::Failed {
+            request: RequestId("request-1".into()),
+            message: "cancelled".into(),
+        };
+        session.queue_request_observed(first, event.clone());
+        session.stop_request_observation(first).unwrap();
+        session.queue_request_observed(first, event);
+        assert_eq!(session.next_event().unwrap(), None);
+    }
+
+    #[test]
+    fn named_header_capture_is_ascii_case_insensitive() {
+        let capture = HeaderCapture::Named(BTreeSet::from(["authorization".into()]));
+        assert!(capture.matches("Authorization"));
+        assert!(capture.matches("AUTHORIZATION"));
+        assert!(!capture.matches("Cookie"));
     }
 }
