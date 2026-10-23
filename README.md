@@ -22,15 +22,15 @@ direnv allow
 cargo build
 ```
 
-## GPUI Kit and JavaScript
+## UI and JavaScript direction
 
-Magpie uses `gpui-kit` and `gpui-shell` from the same pinned Git revision of Longbridge's GPUI Kit workspace. `gpui-shell` is the JavaScript host; its default feature uses QuickJS through the `quickjs-jit` family. The root Cargo workspace patches `rquickjs` to the compatibility facade used by that runtime. Magpie does not depend directly on `deno_core` or `rusty_v8`.
+Magpie's selected architecture uses GPUI Community Edition directly, a standalone QuickJS host, and a separate browser adapter. It does not port GPUI Kit, `gpui-shell`, or `gpui-wry`. The root manifest still records the earlier Longbridge plan while the video-player port prerequisite is pending. It is not the target UI graph.
 
-The dependency must remain on the GPUI Kit Git workspace: the crates.io package with the name `gpui-shell` is a separate binary and is not the runtime library.
+The versioned CE stack, package and type audit, QuickJS lifecycle rules, browser boundary, and validation record are in [docs/ce-stack.md](docs/ce-stack.md). The nested [CE stack probe](probes/ce-stack) has its own manifest and lockfile so this decision can build without changing the root dependency graph.
 
 ## Browser/WebView dependencies
 
-Magpie pins `gpui-wry` to the same GPUI Kit revision as `gpui-kit` and `gpui-shell`. On Linux, the development flake provides WebKitGTK 4.1 alongside GTK3, GLib, X11, and Wayland. See [docs/browser-backend.md](docs/browser-backend.md) for the selected stack and its capability boundary.
+The browser backend will sit behind an adapter that owns Wry and its GTK/GLib lifecycle. Wry is not yet embedded in a CE window, and no WebView runtime capability is claimed. See [docs/browser-backend.md](docs/browser-backend.md) and [docs/ce-stack.md](docs/ce-stack.md).
 
 ## HTTP and GrayJay impersonation
 
@@ -42,12 +42,12 @@ The current plugin behavior and planned GrayJay-to-wreq mappings are documented 
 
 ## gpui-video-player development
 
-Magpie uses the Airradda `gpui-video-player` fork pinned to a Git revision in `Cargo.toml`. Update that revision deliberately when syncing player changes or switch to a local checkout while developing the fork. Keep it explicit while the hardware-decoding and metadata-aware SDR presentation work is developed.
+The Airradda `gpui-video-player` fork is not part of the selected CE stack. It needs the planned CE port before Magpie migrates the root workspace. The historical pin remains only because this task does not alter the root graph.
 
 ## What the flake provides
 
 - Current stable Rust, rust-analyzer, rustfmt, and clippy
-- GPUI Kit Linux native dependencies for X11 and Wayland
+- GPUI CE and browser-spike Linux native dependencies for X11 and Wayland
 - Vulkan loader and libva
 - GStreamer core, base, good, bad, and libav plugins
 - SQLite, OpenSSL, and zstd
