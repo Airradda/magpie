@@ -12,8 +12,8 @@ use std::{
 };
 
 use rquickjs::{
-    Context, Ctx, Error as QuickJsError, Exception, FromJs, Function, Object, Persistent, Runtime,
-    Value, function::Args,
+    Context, Ctx, Error as QuickJsError, Exception, FromJs, Function, IntoJs, Object, Persistent,
+    Runtime, Value, function::Args,
 };
 use serde_json::Value as JsonValue;
 use thiserror::Error;
@@ -23,9 +23,9 @@ static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
 /// The lifecycle state of one loaded Grayjay script.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PluginState {
-    /// The script has loaded, but `source.enable(config)` has not run.
+    /// The script has loaded, but `source.enable(config, settings, savedState)` has not run.
     Loaded,
-    /// `source.enable(config)` completed successfully.
+    /// `source.enable(config, settings, savedState)` completed successfully.
     Enabled,
 }
 
@@ -194,20 +194,59 @@ impl PluginRuntime {
         self.host.state.get()
     }
 
-    /// Call `source.enable(config)`.
+    /// Call `source.enable(config, {}, null)`.
+    ///
+    /// Use [`Self::enable_with_state`] when the host has plugin settings or a
+    /// saved-state string to restore.
     pub fn enable(&mut self) -> Result<(), PluginError> {
+        self.enable_with_state(&JsonValue::Object(Default::default()), None)
+    }
+
+    /// Call `source.enable(config, settings, savedState)`.
+    ///
+    /// This passes the same JavaScript config object created by [`Self::load`].
+    /// `settings` crosses the Rust-to-JavaScript boundary as JSON. `saved_state`
+    /// crosses as its original JavaScript string, so the plugin controls any
+    /// parsing. When it is `None`, the third argument is JavaScript `null`.
+    pub fn enable_with_state(
+        &mut self,
+        settings: &JsonValue,
+        saved_state: Option<&str>,
+    ) -> Result<(), PluginError> {
         if self.state() == PluginState::Enabled {
             return Err(PluginError::AlreadyEnabled {
                 plugin_id: self.host.plugin_id.clone(),
             });
         }
 
-        self.invoke(
-            "source.enable",
-            &self.host.source,
-            "enable",
-            std::slice::from_ref(&self.host.config),
-        )?;
+        let settings_json =
+            serde_json::to_string(settings).map_err(|source| PluginError::JsonEncode {
+                name: "plugin settings",
+                source,
+            })?;
+        let (settings, saved_state) = self.host.context.with(|ctx| {
+            let result = (|| {
+                let settings = ctx.json_parse(settings_json.as_str())?;
+                let saved_state = match saved_state {
+                    Some(saved_state) => saved_state.into_js(&ctx)?,
+                    None => Value::new_null(ctx.clone()),
+                };
+                Ok::<_, QuickJsError>((
+                    Persistent::save(&ctx, settings),
+                    Persistent::save(&ctx, saved_state),
+                ))
+            })();
+            result.map_err(|error| {
+                Self::quickjs_error(
+                    &ctx,
+                    &self.host.plugin_id,
+                    "creating enable arguments",
+                    error,
+                )
+            })
+        })?;
+        let arguments = [self.host.config.clone(), settings, saved_state];
+        self.invoke("source.enable", &self.host.source, "enable", &arguments)?;
         self.host.state.set(PluginState::Enabled);
         Ok(())
     }
@@ -445,9 +484,17 @@ mod tests {
     use super::{PluginError, PluginRuntime, PluginState};
 
     const LIFECYCLE_FIXTURE: &str = r#"
-        source.enable = function (received) {
+        source.enable = function (received, settings, savedState) {
             if (this !== source) throw new Error("enable lost source this");
-            this.events = ["enable:" + config.name + ":" + received.name];
+            if (received !== config) throw new Error("enable received a different config object");
+            if (settings.fail) throw new Error("cannot enable with these settings");
+            this.events = [{
+                kind: "enable",
+                configName: received.name,
+                nestedSetting: settings.nested.value,
+                savedState: savedState,
+                savedStateIsNull: savedState === null,
+            }];
         };
         source.disable = function () {
             if (this !== source) throw new Error("disable lost source this");
@@ -460,7 +507,7 @@ mod tests {
     "#;
 
     #[test]
-    fn injects_source_and_config_then_observes_lifecycle() {
+    fn injects_enable_settings_and_saved_state_then_observes_lifecycle() {
         let mut plugin =
             PluginRuntime::load("fixture", LIFECYCLE_FIXTURE, &json!({ "name": "Tube" }))
                 .expect("load fixture");
@@ -471,7 +518,13 @@ mod tests {
             Err(PluginError::NotEnabled { .. })
         ));
 
-        plugin.enable().expect("enable fixture");
+        let saved_state = r#"{"token":"state-is-plugin-data"}"#;
+        plugin
+            .enable_with_state(
+                &json!({ "nested": { "value": "initial setting" } }),
+                Some(saved_state),
+            )
+            .expect("enable fixture");
         assert_eq!(plugin.state(), PluginState::Enabled);
         let argument = plugin
             .value_from_json(&json!({ "query": "cats" }))
@@ -485,15 +538,80 @@ mod tests {
                 .expect("serialize result"),
             json!({
                 "configName": "Tube",
-                "events": ["enable:Tube:Tube"],
+                "events": [{
+                    "kind": "enable",
+                    "configName": "Tube",
+                    "nestedSetting": "initial setting",
+                    "savedState": saved_state,
+                    "savedStateIsNull": false,
+                }],
                 "argument": { "query": "cats" },
             })
         );
 
         plugin.disable().expect("disable fixture");
         assert_eq!(plugin.state(), PluginState::Loaded);
-        plugin.enable().expect("enable fixture again");
+        let error = plugin
+            .enable_with_state(
+                &json!({ "nested": { "value": "rejected setting" }, "fail": true }),
+                None,
+            )
+            .expect_err("failing enable should leave the lifecycle state unchanged");
+        assert!(error.to_string().contains(
+            "plugin fixture failed while source.enable: cannot enable with these settings"
+        ));
+        assert_eq!(plugin.state(), PluginState::Loaded);
+
+        plugin
+            .enable_with_state(&json!({ "nested": { "value": "updated setting" } }), None)
+            .expect("enable fixture with updated settings");
+        let description = plugin
+            .call_source("describe", &[])
+            .expect("describe re-enabled fixture");
+        assert_eq!(
+            plugin
+                .value_to_json(&description)
+                .expect("serialize re-enabled result"),
+            json!({
+                "configName": "Tube",
+                "events": [{
+                    "kind": "enable",
+                    "configName": "Tube",
+                    "nestedSetting": "updated setting",
+                    "savedState": null,
+                    "savedStateIsNull": true,
+                }],
+            })
+        );
         plugin.unload().expect("unload fixture");
+    }
+
+    #[test]
+    fn enables_one_argument_plugins_with_the_default_settings_and_state() {
+        let mut plugin = PluginRuntime::load(
+            "one-argument",
+            r#"
+                source.enable = function (received) {
+                    if (this !== source) throw new Error("enable lost source this");
+                    this.configName = received.name;
+                };
+                source.disable = function () {};
+                source.describe = function () { return this.configName; };
+            "#,
+            &json!({ "name": "Tube" }),
+        )
+        .expect("load one-argument fixture");
+
+        plugin.enable().expect("enable one-argument fixture");
+        let description = plugin
+            .call_source("describe", &[])
+            .expect("describe one-argument fixture");
+        assert_eq!(
+            plugin
+                .value_to_json(&description)
+                .expect("serialize result"),
+            json!("Tube")
+        );
     }
 
     #[test]

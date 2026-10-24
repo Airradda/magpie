@@ -4,15 +4,16 @@
 
 ## Lifecycle
 
-`PluginRuntime::load` creates the host, injects mutable global `source` and `config` values, and runs one classic JavaScript script. It then retains the resulting `source` object. `enable` calls `source.enable(config)`. Calls to source methods require the enabled state. `disable` calls `source.disable()`. If that callback fails, the runtime remains enabled and the caller can retry `disable`.
+`PluginRuntime::load` creates the host, injects mutable global `source` and `config` values, and runs one classic JavaScript script. It then retains the resulting `source` object. `enable` calls `source.enable(config, {}, null)`. `enable_with_state` takes caller-supplied JSON settings and an optional saved-state string. It passes the original config object, the settings object, and the untouched saved-state string. With no saved state it passes JavaScript `null`. Calls to source methods require the enabled state. `disable` calls `source.disable()`. If that callback fails, the runtime remains enabled and the caller can retry `disable`.
 
 `unload` consumes the public runtime and disables an active plugin. If its disable callback fails, `unload` still consumes the runtime, so a caller that needs to handle or retry that failure must call `disable` before `unload`. Dropping `PluginRuntime` without calling `disable` or `unload` releases native memory but does not call `source.disable()`.
 
 `PluginValue` borrows its `PluginRuntime`, so callers must drop retained values before calling `unload`. The host drops its values, context, and runtime in that order.
 
-This follows the Grayjay plugin declarations, which define `source.enable(config)` and `source.disable()`, and Grayjay's plugin development guide, which shows scripts assigning `source.enable`.
+The current Twitch plugin defines `source.enable(conf, settings, savedState)`, reads nested settings, and parses `savedState` itself. The older YouTube declaration shows only the config argument, so it is not the full current contract. Existing one-argument plugins still work because JavaScript ignores extra arguments.
 
-- [Grayjay `Source` declarations](https://github.com/futo-org/grayjay-plugin-youtube/blob/master/plugin.d.ts)
+- [Twitch plugin `source.enable`](https://github.com/futo-org/grayjay-plugin-twitch/blob/master/TwitchScript.js#L71-L100)
+- [Older Grayjay `Source` declaration](https://github.com/futo-org/grayjay-plugin-youtube/blob/master/plugin.d.ts)
 - [Grayjay plugin development guide](https://github.com/TheDcoder/Grayjay/blob/master/plugin-development.md)
 
 ## Values and calls
