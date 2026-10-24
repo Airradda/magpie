@@ -78,8 +78,9 @@ it cannot provide the requested request or response header scope.
 
 `next_event` is non-blocking. `close` is idempotent, drops all pending native
 callbacks and queued events, then emits one `Closed` event. All later commands
-return `BrowserError::Closed`, except `next_event`, which remains available to
-drain that one `Closed` event and then returns `Ok(None)`.
+return `BrowserError::Closed`, except `close` and `next_event`. Repeated `close`
+calls return `Ok(())` and leave the event queue unchanged. `next_event` remains
+available to drain that one `Closed` event and then returns `Ok(None)`.
 
 The interface puts no `Send` or `Sync` bound on factories, sessions,
 callbacks, or futures. It leaves GTK/GLib and native WebViews on their required

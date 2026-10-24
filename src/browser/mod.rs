@@ -32,8 +32,9 @@ pub trait BrowserSessionFactory {
 /// Implementers report their supported features through [`Self::capabilities`]
 /// and return [`BrowserError::Unsupported`] for every unavailable operation.
 /// `close` releases the native view and makes all later commands fail with
-/// [`BrowserError::Closed`], except [`Self::next_event`], which drains the sole
-/// `Closed` event. It is safe to call more than once.
+/// [`BrowserError::Closed`], except [`Self::close`] and [`Self::next_event`].
+/// Repeated `close` calls return `Ok(())` without emitting another event.
+/// `next_event` drains the sole `Closed` event, then returns `Ok(None)`.
 pub trait BrowserSession {
     fn profile(&self) -> &BrowserProfile;
     fn capabilities(&self) -> BrowserCapabilities;
@@ -60,6 +61,9 @@ pub trait BrowserSession {
     /// Returns the next browser-domain event without blocking the UI thread.
     fn next_event(&mut self) -> BrowserResult<Option<BrowserEvent>>;
 
+    /// Releases the native view and emits one `Closed` event.
+    ///
+    /// Calling this again returns `Ok(())` and leaves the event queue unchanged.
     fn close(&mut self) -> BrowserResult<()>;
 }
 
