@@ -156,6 +156,7 @@ impl PluginRuntime {
                 let source = Object::new(ctx.clone())?;
                 let config = ctx.json_parse(config_json.as_str())?;
 
+                ctx.eval::<(), _>(include_str!("models/grayjay.js"))?;
                 globals.set("source", source)?;
                 globals.set("config", config.clone())?;
                 ctx.eval::<(), _>(script)?;
@@ -733,5 +734,99 @@ mod tests {
             right.call_source("echo", &[value]),
             Err(PluginError::WrongRuntime { .. })
         ));
+    }
+
+    #[test]
+    fn installs_old_and_current_grayjay_models_before_plugin_script() {
+        let mut plugin = PluginRuntime::load(
+            "models",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.models = function () {
+                    const id = new PlatformID("video", "v1", "plugin", 2, 1);
+                    const oldVideo = new PlatformVideo({
+                        id: id, name: "old shape", uploadDate: 10,
+                        duration: 12, viewCount: 3, isLive: false,
+                    });
+                    const oldDetails = new PlatformVideoDetails({
+                        id: id, name: "old detail shape", uploadDate: 11,
+                        live: [{ name: "legacy captions" }],
+                    });
+                    const video = new PlatformVideoDetails({
+                        id: id, name: "current shape", datetime: 20,
+                        video: new UnMuxVideoSourceDescriptor(
+                            [new YTVideoSource({ url: "video", itagId: 7 })],
+                            [new YTAudioSource({ url: "audio", audioChannels: 2 })]
+                        ),
+                        subtitles: [{ name: "English", url: "captions.vtt" }],
+                        rating: new RatingLikesDislikes(4, 1),
+                    });
+                    const post = new PlatformPostDetails({
+                        id: id, name: "post", images: ["image"], content: "text",
+                    });
+                    const nested = new PlatformNestedMediaContent({
+                        id: id, name: "nested", contentUrl: "https://example.test/watch",
+                        contentThumbnails: new Thumbnails([new Thumbnail("thumb", 720)]),
+                    });
+                    const channel = new PlatformChannel({
+                        id: "channel", name: "author", links: { website: "https://example.test" },
+                    });
+                    const comment = new Comment({ message: "hello", context: { token: 1 } });
+                    const pager = new LiveEventPager([new LiveEventDonation(5, "name", "thanks")], true, {});
+                    const filters = new ResultCapabilities(["video"], ["recent"], [
+                        new FilterGroup("Date", [new FilterCapability("Today", "today", "today")], false, "date"),
+                    ]);
+                    return {
+                        idValue: id.value, claimType: id.claimType, claimFieldType: id.claimFieldType,
+                        oldUploadDate: oldVideo.datetime, oldDetailDate: oldDetails.datetime,
+                        oldSubtitle: oldDetails.subtitles[0].name, videoType: video.plugin_type,
+                        videoBasePrototype: video instanceof PlatformVideo,
+                        rangeType: video.video.videoSources[0].plugin_type,
+                        rangeItag: video.video.videoSources[0].itagId,
+                        audioChannels: video.video.audioSources[0].audioChannels,
+                        subtitleName: video.subtitles[0].name,
+                        ratingType: video.rating.type,
+                        postType: post.plugin_type, postContent: post.content,
+                        nestedType: nested.contentType, nestedUrl: nested.contentUrl,
+                        channelLinks: channel.links, commentType: comment.plugin_type,
+                        commentDefaultRating: comment.rating.type,
+                        pagerHasMore: pager.hasMorePagers(), pagerRequest: pager.nextRequest,
+                        pagerReturnsSelf: pager.nextPage() === pager,
+                        eventType: pager.results[0].type,
+                        filterId: filters.filters[0].id,
+                        prototypes: {
+                            video: video instanceof PlatformVideoDetails,
+                            comment: comment instanceof PlatformComment,
+                            channel: channel instanceof PlatformChannel,
+                        },
+                    };
+                };
+            "#,
+            &json!({ "id": "kept", "name": "fixture" }),
+        )
+        .expect("load plugin after installing models");
+        plugin.enable().expect("enable model fixture");
+        let result = plugin
+            .call_source("models", &[])
+            .expect("instantiate Grayjay models");
+        assert_eq!(
+            plugin.value_to_json(&result).expect("serialize models"),
+            json!({
+                "idValue": "v1", "claimType": 2, "claimFieldType": 1,
+                "oldUploadDate": 10, "oldDetailDate": 11, "oldSubtitle": "legacy captions",
+                "videoType": "PlatformVideoDetails",
+                "videoBasePrototype": true, "rangeType": "VideoUrlRangeSource", "rangeItag": 7,
+                "audioChannels": 2, "subtitleName": "English", "ratingType": 2,
+                "postType": "PlatformPostDetails", "postContent": "text",
+                "nestedType": 11, "nestedUrl": "https://example.test/watch",
+                "channelLinks": { "website": "https://example.test" },
+                "commentType": "Comment", "commentDefaultRating": 1,
+                "pagerHasMore": true, "pagerRequest": 4000, "pagerReturnsSelf": true,
+                "eventType": 5,
+                "filterId": "date",
+                "prototypes": { "video": true, "comment": true, "channel": true },
+            })
+        );
     }
 }

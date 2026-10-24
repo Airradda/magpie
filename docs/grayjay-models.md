@@ -1,0 +1,14 @@
+# Grayjay JavaScript models
+
+`src/models/grayjay.js` installs data constructors in each plugin's QuickJS global before the provider script runs. The constructors are JavaScript classes, so `instanceof`, subclassing, mutable plugin fields, and object prototypes work as they do in Grayjay scripts. The bundle does not import GPUI, Wry, or host packages.
+
+The compatibility check used two upstream snapshots:
+
+- The older YouTube plugin declaration at [`c7fff1054fbce40e0bd795b351369127ec2f3e07`](https://github.com/futo-org/grayjay-plugin-youtube/blob/c7fff1054fbce40e0bd795b351369127ec2f3e07/plugin.d.ts). It declares `PlatformID(platform, id, pluginId)`, video `uploadDate`, `YTVideoSource` and `YTAudioSource`, `Comment`, the rating constructors, source descriptors, filters, and pager methods. The file says it is for editor completion, not execution, so runtime behavior is checked against executable source too.
+- Grayjay's executable [`source.js`](https://git.albert.lol/x/grayjay/src/commit/781d0797e7e47a07336f865cb85d904df81c81e8/app/src/main/assets/scripts/source.js) at `781d0797e7e47a07336f865cb85d904df81c81e8`, a mirror of the [FUTO Grayjay source repository](https://gitlab.futo.org/videostreaming/grayjay). It adds `PlatformID` claim fields and `.value`, uses `datetime` while accepting `uploadDate`, and defines post, playlist, locked, nested-media, range-source, current comment, and live-event models.
+
+The bundle supports `PlatformID`, thumbnails, author links, videos and details, posts and details, nested and locked content, channels, playlists and details, source descriptors, URL/HLS/DASH sources, ratings, comments, filter capabilities, live events, and content/video/channel/playlist/comment pagers. Legacy and current names are provided together where the sources show a transition, including `Comment`/`PlatformComment` and `MuxVideoSourceDescriptor`/`VideoSourceDescriptor`.
+
+Video detail `subtitles` is preserved as an array of plugin-provided values; the inspected sources do not define a `SubtitleSource` constructor or its fields. The legacy declaration mentions `SubtitleSource` in a `live` field but supplies no constructor contract. No subtitle class is claimed. Likewise, pager `nextPage()` returns the same pager until a plugin subclass overrides it, matching the documented allowance that a pager may return itself.
+
+The runtime fixture in `src/runtime.rs` instantiates old and current shapes through `PluginRuntime::load` and QuickJS. It checks constructor prototypes, `uploadDate` compatibility, current claim fields, source ranges, subtitles passthrough, and representative content, channel, rating, filter, comment, and live-event values. This validates the model library only; it does not establish compatibility with every plugin or the wider Grayjay host API.
