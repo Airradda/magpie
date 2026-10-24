@@ -22,15 +22,17 @@ direnv allow
 cargo build
 ```
 
-## UI and JavaScript direction
+## GPUI CE and JavaScript
 
-Magpie's selected architecture uses GPUI Community Edition directly, a standalone QuickJS host, and a separate browser adapter. It does not port GPUI Kit, `gpui-shell`, or `gpui-wry`. The root manifest still records the earlier Longbridge plan while the video-player port prerequisite is pending. It is not the target UI graph.
+Magpie uses GPUI Community Edition directly. The UI crates are `gpui-ce` 0.2.2, imported as `gpui`, and `gpui_ce_platform` 0.1.0, both pinned to revision `9a82fba4e5f1f9194a5489b7a417d164083dd67a`. Linux Wayland is the primary platform and the platform crate keeps X11 enabled. `src/main.rs` contains a small CE window entry point, so the root application compiles against that stack.
 
-The versioned CE stack, package and type audit, QuickJS lifecycle rules, browser boundary, and validation record are in [docs/ce-stack.md](docs/ce-stack.md). The nested [CE stack probe](probes/ce-stack) has its own manifest and lockfile so this decision can build without changing the root dependency graph.
+Magpie pins standalone `rquickjs` 0.11.0 with its `full` feature for later plugin-host work. That work must not expose GPUI objects. Magpie has no `gpui-kit`, `gpui-shell`, or Longbridge QuickJS compatibility patch.
 
 ## Browser/WebView dependencies
 
-The browser backend will sit behind an adapter that owns Wry and its GTK/GLib lifecycle. Wry is not yet embedded in a CE window, and no WebView runtime capability is claimed. See [docs/browser-backend.md](docs/browser-backend.md) and [docs/ce-stack.md](docs/ce-stack.md).
+The browser candidate is standalone `wry` 0.57.0. A later adapter owns Wry and exposes a browser-domain boundary to GPUI CE. It is not a GPUI element, and the current selection does not prove embedding, cookies, request observation, JavaScript evaluation, or an event-loop integration. On Linux, the development flake provides WebKitGTK 4.1 alongside GTK3, GLib, X11, and Wayland. See [docs/browser-backend.md](docs/browser-backend.md) and [docs/ce-stack.md](docs/ce-stack.md).
+
+The nested [CE stack probe](probes/ce-stack) retains independent build, package-resolution, and QuickJS-retention evidence. It is not a substitute for the root application's locked check and test.
 
 ## HTTP and GrayJay impersonation
 
@@ -42,12 +44,12 @@ The current plugin behavior and planned GrayJay-to-wreq mappings are documented 
 
 ## gpui-video-player development
 
-The Airradda `gpui-video-player` fork is not part of the selected CE stack. It needs the planned CE port before Magpie migrates the root workspace. The historical pin remains only because this task does not alter the root graph.
+Magpie pins the Airradda fork to published CE-port commit `d7b93788633994573116703dc9c1d1064b35bc56`. The player uses the same CE revision as Magpie and no local path. Hardware decoding, color conversion, and playback runtime work remain separate.
 
 ## What the flake provides
 
 - Current stable Rust, rust-analyzer, rustfmt, and clippy
-- GPUI CE and browser-spike Linux native dependencies for X11 and Wayland
+- GPUI CE and browser-spike Linux native dependencies for Wayland and X11
 - Vulkan loader and libva
 - GStreamer core, base, good, bad, and libav plugins
 - SQLite, OpenSSL, and zstd

@@ -1,6 +1,6 @@
 # GPUI CE stack decision
 
-This is Magpie's selected UI, JavaScript, and browser direction. It replaces the earlier Longbridge GPUI Kit plan. The root Cargo workspace still contains that historical plan because the video-player port is a separate prerequisite. Do not use the root manifest as the target dependency graph.
+This is Magpie's selected UI, JavaScript, and browser direction. It replaces the earlier Longbridge GPUI Kit plan. The root Cargo workspace now uses this graph. The nested probe remains independent evidence for the original package-resolution and QuickJS-retention checks.
 
 ## Selected versions
 
@@ -13,7 +13,7 @@ This is Magpie's selected UI, JavaScript, and browser direction. It replaces the
 | JavaScript host | [`rquickjs` 0.11.0](https://crates.io/crates/rquickjs/0.11.0) with `full` | One QuickJS runtime and context per plugin |
 | Browser candidate | [`wry` 0.57.0](https://github.com/tauri-apps/wry/tree/wry-v0.57.0) | Separate browser adapter spike, not a CE element |
 
-The source revision `9a82fba4e5f1f9194a5489b7a417d164083dd67a` is an inspected and build-probed CE revision. It is the probe's explicit pin, not evidence that a later application migration will be effortless. `gpui-ce` publishes the library name `gpui`; `gpui_ce_platform` is a separate package and exposes `application()`.
+The source revision `9a82fba4e5f1f9194a5489b7a417d164083dd67a` is an inspected and build-probed CE revision. The root application and the probe use that same explicit pin. `gpui-ce` publishes the library name `gpui`; `gpui_ce_platform` is a separate package and exposes `application()`.
 
 The locked probe resolves `wgpu` 29.0.4 and `raw-window-handle` 0.6.2. Its Wry path resolves `webkit2gtk` 2.0.2, `gtk`/`glib`/`gio` 0.18.2/0.18.5/0.18.4, `javascriptcore-rs` 1.1.2, and `soup3` 0.5.0. These are package versions, not a WebView runtime result.
 
@@ -26,20 +26,20 @@ gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = 
 gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.1.0", features = ["wayland", "x11"] }
 ```
 
-`gpui_ce_platform` brings in `gpui_ce_linux`. That crate brings in `gpui_ce_wgpu`, `gpui_ce_render`, and `gpui_ce_parley`. The Linux build also resolves `gpui_ce_collections`, `gpui_ce_derive_refineable`, `gpui_ce_macros`, `gpui_ce_refineable`, `gpui_ce_scheduler`, `gpui_ce_shared_string`, `gpui_ce_sum_tree`, and `gpui_ce_util`. The lockfile also records CE's target-gated `gpui_ce_apple`, `gpui_ce_macos`, `gpui_ce_media`, `gpui_ce_web`, and `gpui_ce_windows`; Linux does not compile those packages. This is every UI-facing CE workspace package in the probe lockfile.
+`gpui_ce_platform` brings in `gpui_ce_linux`. That crate brings in `gpui_ce_wgpu`, `gpui_ce_render`, and `gpui_ce_parley`. The Linux build also resolves `gpui_ce_collections`, `gpui_ce_derive_refineable`, `gpui_ce_macros`, `gpui_ce_refineable`, `gpui_ce_scheduler`, `gpui_ce_shared_string`, `gpui_ce_sum_tree`, and `gpui_ce_util`. The lockfiles also record CE's target-gated `gpui_ce_apple`, `gpui_ce_macos`, `gpui_ce_media`, `gpui_ce_web`, and `gpui_ce_windows`; Linux does not compile those packages.
 
 CE's upstream legacy and learning examples use the workspace dependency alias `gpui_platform`, whose package is `gpui_ce_platform`; they are not Magpie dependencies. The standalone probe replaces an upstream example for validation and imports its public types only from `gpui`: `App`, `Context`, `Render`, `Window`, `WindowOptions`, element helpers, and geometry helpers. It calls `gpui_ce_platform::application()` to obtain the native platform.
 
-Do not pass a CE `Window`, `Entity`, `Context`, or element to JavaScript or browser code. Package names can be aliased in Cargo, but those types remain incompatible with Longbridge's `gpui-pre` and the video fork's upstream `gpui` 0.2 types.
+Do not expose a CE `Window`, `Entity`, `Context`, or element through JavaScript or the public `BrowserSession` API. A private native adapter may obtain raw window and display handles from CE when an X11 integration needs them. Package names can be aliased in Cargo, but those types remain incompatible with Longbridge's `gpui-pre`.
 
 | Old dependency | Audit result | Decision |
 | --- | --- | --- |
 | Longbridge `gpui-kit` 0.6.4 at `3c387ae0a3e9b14ee39fe98be2b51a882800aa16` | It uses `gpui-pre` 0.3.5 plus `gpui-base`, `gpui-component`, assets, platform, and web crates. | Replaced by direct CE. Do not retain or port GPUI Kit. |
 | Longbridge `gpui-shell` at that revision | It depends on the same `gpui-pre` family and `quickjs-jit`. | Replaced by standalone `rquickjs` 0.11.0. Do not retain or port the shell. |
 | Longbridge `gpui-wry` at that revision | It binds `lb-wry` 0.53.3 to `gpui-pre`. Its wrapper types cannot be used with CE. | Replaced by a browser adapter boundary. Do not port the wrapper. Wry 0.57.0 is the independently pinned adapter candidate. |
-| Airradda `gpui-video-player` 0.1.2 at `62c8252867258d62fdd6bdd22e000a16029e0fd5` | It uses upstream `gpui` 0.2 and has a `gpui-component` development dependency. | Keep it out of the probe graph; port the fork to CE in its dedicated prerequisite task before migrating the application. |
+| Airradda `gpui-video-player` 0.1.2 at `d7b93788633994573116703dc9c1d1064b35bc56` | It depends on the same CE `gpui` package and revision as the root application. Its CE platform dependency is development-only. | Included in the root graph at the published port revision. |
 
-The old root `Cargo.toml` and lockfile remain untouched on purpose. They are reference material until the video prerequisite has a separate reviewed change.
+The root manifest and lockfile now use the selected CE graph. The standalone probe keeps its own manifest and lockfile so its evidence stays distinguishable from root checks.
 
 ## QuickJS host handoff
 
@@ -51,15 +51,15 @@ The probe test creates an object and a closure, saves both as `Persistent`, exit
 
 ## Browser adapter handoff
 
-The selected strategy is a separate browser adapter that owns Wry, its GTK and GLib work, and every WebView object behind the planned `BrowserSession` interface. GPUI CE sends browser commands and receives browser-domain events. An embedded CE element is not yet proven. The first Linux spike may use an adapter-owned Wry window to investigate the backend, but must separately assess embedding in the CE application. It must not claim in-window CE composition until a real integration proves it.
+The selected strategy is a separate browser adapter that will own Wry, its GTK and GLib work, and every WebView object behind the planned public `BrowserSession` interface. The planned CE integration sends browser commands and receives browser-domain events. CE types stay out of that public API. An embedded CE element is not yet proven. The first Linux spike may use an adapter-owned Wry window to investigate the backend, but must separately assess embedding in the CE application.
 
-CE's `Window` implements `HasWindowHandle` and `HasDisplayHandle` from `raw-window-handle` 0.6. Wry's generic child and window constructors use those handles only on X11. Its Wayland-capable path requires `WebViewBuilderExtUnix::build_gtk` with a GTK container. CE's Linux platform owns Wayland/X11 windows and does not publish a GTK container or a GLib event-loop hook. Wry also requires GTK initialization and GLib iterations alongside the host event loop. These are the missing integration pieces, not a type-alias problem.
+CE's `Window` implements `HasWindowHandle` and `HasDisplayHandle` from `raw-window-handle` 0.6. A private native adapter may use those handles for Wry's X11 path. Its Wayland-capable path requires `WebViewBuilderExtUnix::build_gtk` with a GTK container. CE's Linux platform owns Wayland/X11 windows and does not publish a GTK container or a GLib event-loop hook. Wry also requires GTK initialization and GLib iterations alongside the host event loop. These are the missing integration pieces, not a type-alias problem.
 
 At Wry 0.57.0, `WebContext::new(Some(plugin_data_dir))` and the WebView cookie methods provide a source-level route toward one persistent context and data directory per plugin. The navigation handler can observe navigation decisions. The wrapper does not establish the full Grayjay request-observation contract, including captured request headers and subresource traffic. A Linux spike must decide whether WebKitGTK resource hooks or a WebKit extension is needed. Cookie persistence, profiles, request observation, JavaScript execution, Wayland behavior, and UI-thread lifecycle remain unproven at runtime.
 
 ## Validation and native requirements
 
-The checked artifact is [the nested probe](../probes/ce-stack). It has its own manifest and lockfile, so it does not resolve the old root graph.
+The nested probe has its own manifest and lockfile. It records the original standalone build and QuickJS-retention evidence. The root application now has its own locked check and test evidence.
 
 Rust 1.98.1 is the only toolchain tested with the locked probe. The pinned [CE package manifest](https://github.com/gpui-ce/gpui-ce/blob/9a82fba4e5f1f9194a5489b7a417d164083dd67a/crates/gpui/Cargo.toml#L14) declares `rust-version = "1.95"`. The full probe dependency graph has not been validated on that version and has no verified minimum supported Rust version.
 

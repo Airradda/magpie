@@ -1,6 +1,6 @@
 # CE stack probe
 
-This nested Cargo workspace keeps the selected GPUI CE, QuickJS, and browser-candidate dependency graph out of Magpie's current root workspace. It is an architecture probe, not the application migration.
+This nested Cargo workspace keeps standalone GPUI CE, QuickJS, and browser-candidate evidence separate from Magpie's root application. The root now uses the same selected pins. This probe remains an architecture check, not the application runtime.
 
 Run it from the repository root with Nushell:
 

@@ -1,13 +1,20 @@
 # Browser backend
 
-Magpie will use a browser adapter separate from GPUI CE. The selected package-resolution pin is `wry` 0.57.0. It is not the old Longbridge `gpui-wry` wrapper, and it is not yet a running embedded WebView.
+Magpie's browser direction is separate from GPUI CE. The root pins `wry` 0.57.0 with its Linux `os-webview` and `x11` features. It is not the old Longbridge `gpui-wry` wrapper and does not provide a running embedded WebView.
 
-On Linux, Wry 0.57.0 resolves GTK3 bindings, WebKitGTK 4.1 bindings, JavaScriptCore bindings, and libsoup3 bindings. The development flake provides GTK3, GLib, WebKitGTK 4.1, X11, and Wayland, and the CE stack probe checks that dependency graph in the Nix shell. This verifies package resolution and compilation checks, not WebView runtime behavior.
+On Linux, Wry resolves GTK3, WebKitGTK 4.1, JavaScriptCore, and libsoup3 bindings. The Nix flake provides those native libraries. The nested CE stack probe checks that package graph, while the root application's locked check and test compile the direct Wry dependency. Neither check opens a WebView.
 
-CE `Window` provides `raw-window-handle` 0.6 window and display handles. Wry's generic path supports those handles on X11. Its Wayland-capable path needs a GTK container and a live GLib event loop. CE does not publish either, so the first adapter spike owns Wry's GTK/GLib lifecycle and window instead of trying to wrap Wry in a CE element.
+`BrowserSession` is a future public browser-domain API. It and the JavaScript host must not expose CE `Window`, `Entity`, `Context`, or element types. A private native adapter may obtain `raw-window-handle` 0.6 window and display handles from CE for an X11 integration. That private bridge does not make Wry a CE element.
 
-The adapter must keep a separate Wry `WebContext` and data directory for every plugin, and it must retain the context for the lifetime of its WebViews. Wry exposes cookie and navigation APIs in source, but Magpie has not exercised cookie persistence, profiles, JavaScript execution, request/response observation, or Wayland behavior. In particular, Wry's navigation callback does not prove Grayjay's `headersToFind` or subresource-observation requirements. Test WebKitGTK hooks or a WebKit extension before committing to that contract.
+Wry's Wayland path needs a GTK container through `WebViewBuilderExtUnix::build_gtk` and a live GLib event loop. CE does not publish either. The first adapter spike may own an adapter window and the GTK/GLib lifecycle, but Wayland integration and in-window composition remain unproven.
 
-Hardware-backed playback is outside this adapter probe. No statement here proves a WebView, hardware decode, video rendering, or plugin compatibility.
+The normal and development dependency audit has one compatible CE family. `zed-xim` is a transitive X11 input helper of `gpui_ce_linux`, not a retained Zed UI dependency. `zed-font-kit` is present only through target-gated `gpui_ce_macos` resolution and does not compile in the Linux graph.
 
-See [docs/ce-stack.md](ce-stack.md) for versions, validation commands, and the CE window-handle audit.
+## Still to prove
+
+- `BrowserSession` ownership and UI-thread lifecycle.
+- Navigation, JavaScript evaluation, cookie persistence, profiles, and per-plugin data directories.
+- Request and subresource observation. Wry's navigation callback does not establish Grayjay's `headersToFind` contract.
+- Wayland behavior, GTK/GLib event-loop integration, and any path to CE composition.
+
+Hardware-backed playback is outside this work. Nothing here proves a WebView, hardware decode, video rendering, or plugin compatibility. See [docs/ce-stack.md](ce-stack.md) for pins and probe evidence.
