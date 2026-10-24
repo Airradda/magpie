@@ -18,6 +18,14 @@ rquickjs = { version = "=0.11.0", features = ["full"] }
 # Browser support is a separate adapter candidate, not a GPUI element.
 wry = { version = "=0.57.0", default-features = false, features = ["os-webview", "x11"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Linux adapter needs these direct bindings for CE-driven GLib dispatch and
+# asynchronous WebKitGTK cookie/JavaScript hooks. Wry keeps the WebView itself.
+gtk = "=0.18.2"
+webkit2gtk = "=2.0.2"
+soup = { package = "soup3", version = "=0.5.0" }
+javascriptcore = { package = "javascriptcore-rs", version = "=1.1.2" }
+
 # Playback
 # The published CE port uses the same GPUI CE revision as this application.
 gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "d7b93788633994573116703dc9c1d1064b35bc56", version = "=0.1.2" }
