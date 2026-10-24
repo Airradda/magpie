@@ -22,10 +22,22 @@ The current Twitch plugin defines `source.enable(conf, settings, savedState)`, r
 
 `value_from_json` and `value_to_json` are deliberate conversion points for data that does not need JavaScript identity. They are suitable for plain request arguments and model results. Do not use them for pagers, callbacks, or host objects.
 
-`PluginValue` keeps its originating host alive, and the runtime also checks host identity before a call. A value cannot cross into another plugin. This is per-plugin ownership, not the planned general persistent-object registry.
+`PluginValue` keeps its originating host alive, and the runtime also checks host identity before a call. A value cannot cross into another plugin.
+
+## Opaque persistent handles
+
+`PluginRuntime::create_handle` copies a `PluginValue`'s engine-owned `Persistent<Value>` into the runtime's handle registry and returns a `PluginHandle`. The ID has no Rust borrow or `Rc`, so a host can save it between independent requests without creating a runtime ownership cycle. `get_handle` restores a borrowed `PluginValue` only while the caller has the runtime. `call_handle` is the usual request path. It restores the retained object and invokes the named method with that object as JavaScript `this`.
+
+Handle values never cross the JSON boundary. That keeps a pager, playback tracker, or request modifier's identity, callable methods, closures, and mutations after later host entries and `collect_garbage` calls. The implementation uses standalone `rquickjs` `0.11.0` with the `full` feature, pinned in the root [`Cargo.toml`](../Cargo.toml), and its native [`Persistent` save/restore API](https://docs.rs/rquickjs-core/0.11.0/rquickjs_core/persistent/struct.Persistent.html). It does not use `gpui-shell`, GPUI Kit, or a WebView type.
+
+The default policy expires a handle after five minutes without a successful lookup or method call. `create_handle`, `get_handle`, and `call_handle` run expiry cleanup. A host can also call `cleanup_expired_handles` at a timer or request boundary. `load_with_handle_policy` accepts a non-zero timeout and a monotonic `HandleClock`, which makes host scheduling and tests deterministic. Cleanup and disposal drop the retained QuickJS value immediately. They do not invoke JavaScript.
+
+Each handle pairs a process-unique runtime ID with a monotonically allocated local ID. Local IDs are never reused. Disposal and expiry leave metadata tombstones, so a stale ID cannot select a newer value. A handle supplied to another plugin runtime returns a wrong-runtime error. Runtime teardown drops the whole registry before the QuickJS context and runtime. A handle from the old runtime cannot access a replacement runtime.
+
+The focused `src/runtime.rs` fixtures cover a mutable pager across garbage collections and host calls, disposal, expiry via a manual clock without sleeps, cross-plugin rejection, JavaScript method exceptions, and runtime replacement after teardown. They demonstrate persistent-value behavior only. They do not establish HTTP, browser, tracker, or request-modifier integration.
 
 ## Supported now
 
-The runtime supports global scripts that populate `source`, config injection, synchronous lifecycle calls, synchronous source methods, native returned values, and JavaScript error context with the operation and QuickJS stack when available.
+The runtime supports global scripts that populate `source`, config injection, synchronous lifecycle calls, synchronous source methods, native returned values, opaque persistent handles, and JavaScript error context with the operation and QuickJS stack when available.
 
-It does not yet provide Grayjay packages such as HTTP, DOM parsing, utilities, authentication, module/package loading, promise scheduling, cancellation, resource limits, a general persistent-handle registry, or browser and UI callbacks. It also does not define the full plugin isolation policy. Those need their own host-package and browser-adapter work.
+It does not yet provide Grayjay packages such as HTTP, DOM parsing, utilities, authentication, module/package loading, promise scheduling, cancellation, resource limits, or browser and UI callbacks. It also does not define the full plugin isolation policy. Those need their own host-package and browser-adapter work.
