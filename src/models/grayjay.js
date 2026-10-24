@@ -167,7 +167,7 @@
             this.duration = obj.duration ?? -1;
             this.viewCount = obj.viewCount ?? -1;
             this.playbackTime = obj.playbackTime ?? -1;
-            this.playbackDate = obj.playbackDate;
+            this.playbackDate = obj.playbackDate ?? undefined;
             this.isLive = obj.isLive ?? false;
             this.isShort = !!obj.isShort;
         }

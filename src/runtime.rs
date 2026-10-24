@@ -901,6 +901,7 @@ mod tests {
                     return {
                         contentThumbnails: new PlatformContent().thumbnails.sources.length,
                         playlistVideoCount: new PlatformPlaylist().videoCount,
+                        nullPlaybackDateIsUndefined: new PlatformVideo({ playbackDate: null }).playbackDate === undefined,
                         video: new PlatformVideo({ isShort: 1, playbackTime: 12, playbackDate: 34 }),
                         source: new VideoUrlSource({ language: Language.ENGLISH, original: true }),
                         raid: new LiveEventRaid("url", "name", "thumbnail", false),
@@ -935,6 +936,7 @@ mod tests {
                 .expect("serialize data models"),
             json!({
                 "contentThumbnails": 0, "playlistVideoCount": -1,
+                "nullPlaybackDateIsUndefined": true,
                 "video": {
                     "contentType": 1,
                     "id": { "platform": "", "claimType": 0, "claimFieldType": -1 },
