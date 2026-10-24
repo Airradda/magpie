@@ -6,8 +6,9 @@
 //! reported as unsupported before GTK or Wry embedding is attempted.
 
 #[cfg(not(target_os = "linux"))]
-fn main() {
+fn main() -> std::process::ExitCode {
     eprintln!("linux_webview_probe only runs on Linux with GTK3 and WebKitGTK 4.1");
+    std::process::ExitCode::from(2)
 }
 
 #[cfg(target_os = "linux")]
@@ -18,6 +19,7 @@ mod linux {
         cell::{Cell, RefCell},
         io,
         rc::Rc,
+        sync::atomic::{AtomicU8, Ordering},
         time::Duration,
     };
 
@@ -47,6 +49,9 @@ mod linux {
     const FIRST_FIXTURE: &[u8] = include_bytes!("../probes/linux-webview/fixtures/one.html");
     const SECOND_FIXTURE: &[u8] = include_bytes!("../probes/linux-webview/fixtures/two.html");
 
+    // Nonzero until every asynchronous probe stage completes successfully.
+    static EXIT_STATUS: AtomicU8 = AtomicU8::new(1);
+
     type NativeSlot = Rc<RefCell<Option<NativeProbe>>>;
 
     struct NativeProbe {
@@ -56,7 +61,7 @@ mod linux {
     impl Drop for NativeProbe {
         fn drop(&mut self) {
             // Wry destroys the X11 child here. No JavaScript is evaluated during cleanup.
-            println!("probe: destroyed Wry child before closing the GPUI window");
+            println!("probe: destroying Wry child before closing the GPUI window");
         }
     }
 
@@ -66,7 +71,39 @@ mod linux {
 
     impl ProbeWindow {
         fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-            let native = Rc::new(RefCell::new(None));
+            let native: NativeSlot = Rc::new(RefCell::new(None));
+            window.on_window_should_close(cx, {
+                let native = native.clone();
+                move |_, _| {
+                    if native.borrow_mut().take().is_some() {
+                        println!("probe: parent closed before probe completion");
+                    }
+                    true
+                }
+            });
+            cx.observe_window_bounds(window, {
+                let native = native.clone();
+                move |_, window, cx| {
+                    if let Some(probe) = native.borrow().as_ref() {
+                        let bounds = window.viewport_size();
+                        if let Err(error) = probe.webview.set_bounds(Rect {
+                            position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
+                            size: wry::dpi::LogicalSize::new(
+                                f64::from(f32::from(bounds.width)),
+                                f64::from(f32::from(bounds.height)),
+                            )
+                            .into(),
+                        }) {
+                            complete(
+                                &cx.to_async(),
+                                &native,
+                                format!("parent resize failed: {error}"),
+                            );
+                        }
+                    }
+                }
+            })
+            .detach();
 
             match X11Parent::from_gpui_window(window) {
                 Ok(parent) => {
@@ -79,10 +116,9 @@ mod linux {
                     }
                 }
                 Err(error) => {
+                    EXIT_STATUS.store(2, Ordering::Relaxed);
                     println!("probe: unsupported CE window handle: {error}");
-                    println!(
-                        "probe: Wayland cannot embed this Wry/WebKitGTK child without a GTK container"
-                    );
+                    println!("probe: no WebView was created; see the handle error above");
                     schedule_quit(cx);
                 }
             }
@@ -348,6 +384,7 @@ mod linux {
             let app = cx.clone();
             async move {
                 if native.borrow_mut().take().is_some() {
+                    EXIT_STATUS.store(if outcome == "success" { 0 } else { 1 }, Ordering::Relaxed);
                     println!("probe: {outcome}");
                     app.update(|cx| cx.quit());
                 }
@@ -377,22 +414,28 @@ mod linux {
             .detach();
     }
 
-    pub fn run() {
+    pub fn run() -> u8 {
+        println!("probe: CE display selection: {}", gpui::guess_compositor());
         gpui_ce_platform::application().run(|cx: &mut App| {
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(480.0), px(280.0)), cx);
-            cx.open_window(
+            if let Err(error) = cx.open_window(
                 WindowOptions::new()
                     .app_id(Some("dev.airradda.magpie.webview-probe".into()))
                     .window_bounds(Some(WindowBounds::Windowed(bounds))),
                 |window, cx| cx.new(|cx| ProbeWindow::new(window, cx)),
-            )
-            .expect("open GPUI probe window");
+            ) {
+                eprintln!("probe: could not open CE window: {error}");
+                cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+                return;
+            }
             cx.activate(true);
         });
+        EXIT_STATUS.load(Ordering::Relaxed)
     }
 }
 
 #[cfg(target_os = "linux")]
-fn main() {
-    linux::run();
+fn main() -> std::process::ExitCode {
+    std::process::ExitCode::from(linux::run())
 }
