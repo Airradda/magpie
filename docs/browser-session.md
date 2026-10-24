@@ -1,0 +1,101 @@
+# Browser session
+
+`magpie::browser` is the app-facing browser contract. It contains no GPUI CE,
+Wry, GTK, WebKitGTK, WebView2, or WKWebView types. A native adapter will later
+implement `BrowserSessionFactory` and `BrowserSession` on its UI thread.
+
+## Capabilities and opening
+
+Ask `BrowserSessionFactory::capabilities` before opening a session. The factory
+reports options it can honor at construction time, then `open` either honors
+every requested option or returns `BrowserError::Unsupported`. It never drops
+an option silently.
+
+`user_agent` is an open-time option. A Wry adapter can configure it on the
+builder, but Wry 0.57 has no post-open WebView setter. There is therefore no
+dynamic `set_user_agent` command. A backend without construction-time
+user-agent support rejects an open request with
+`Unsupported(UserAgentConfiguration)`.
+
+The synchronous cookie methods are only available when a backend can satisfy
+them without blocking or pumping a nested UI loop. In particular, a later Wry
+adapter must advertise `CookieAccess` only after it has a real safe path for
+the pinned backend. The contract does not turn an asynchronous native callback
+into a blocking cookie call.
+
+`CookieAccess` covers basic jar operations and `CookieQuery` requests without
+a URL. When `CookieQuery::name` is present, every implementation must return
+only cookies with that exact name. URL-scoped queries are separate:
+`CookieQuery::url` requires `CookieUrlFiltering`, which promises that the
+backend applies its native cookie applicability rules for that URL. A backend
+without that capability returns `Unsupported(CookieUrlFiltering)`; it must
+never silently substitute an unfiltered whole-jar result. This keeps basic jar
+access usable on backends whose pinned native API cannot answer origin queries
+honestly, without adding a partial RFC cookie engine to this interface.
+
+## JavaScript completion
+
+`evaluate_javascript` starts an evaluation and returns a
+`JavaScriptEvaluationId`. It does not wait for a JavaScript value. The adapter
+emits `JavaScriptFinished` or `JavaScriptFailed` through `next_event` once its
+backend callback runs. Evaluation IDs are never reused during a session.
+
+This matches Wry 0.57's callback-based script evaluation and avoids blocking
+the UI thread or entering a nested event loop. Closing a session drops pending
+evaluation completions.
+
+## Profiles and persistent storage
+
+Each session has one `BrowserProfile`. Plugin identifiers must be non-empty,
+lowercase ASCII file-name components using `a-z`, `0-9`, `.`, `_`, and `-`.
+They may not end in dots and may not use the Windows device basenames `con`,
+`prn`, `aux`, `nul`, `com1` through `com9`, or `lpt1` through `lpt9`, including
+extensions. This rejects path separators, traversal names, and platform path
+aliases before deriving a persistent child directory.
+
+`ProfileStorage::Persistent { root_dir }` is a root, not a final browser data
+directory. `BrowserProfile::persistent_data_dir` derives the final path as
+`root_dir / plugin_id`; the root must be absolute. Before opening a native
+profile, an adapter must canonicalize the usable root, derive this child path,
+and claim that canonical location and its native WebView context exclusively.
+It rejects an already-bound location with `PersistentProfileInUse`. A second
+open for the same plugin therefore fails until the first session closes. Two
+valid plugin IDs map to different child paths.
+
+This makes the collision and concurrent-use policy part of the contract. The
+mock tests cover the derivation and claim behavior. They do not prove native
+cookie, credential, or storage isolation. The eventual native adapter still
+owns filesystem creation, canonicalization failure handling, context lifetime,
+and platform storage behavior.
+
+## Request observation and lifecycle
+
+Observer IDs are monotonically assigned and never reused in a session.
+Stopping an observer discards events already queued for that ID and drops any
+later native callbacks for it. `HeaderCapture::Named` compares HTTP field names
+with ASCII case-insensitive matching. An adapter must reject observation when
+it cannot provide the requested request or response header scope.
+
+`next_event` is non-blocking. `close` is idempotent, drops all pending native
+callbacks and queued events, then emits one `Closed` event. All later commands
+return `BrowserError::Closed`, except `close` and `next_event`. Repeated `close`
+calls return `Ok(())` and leave the event queue unchanged. `next_event` remains
+available to drain that one `Closed` event and then returns `Ok(None)`.
+
+The interface puts no `Send` or `Sync` bound on factories, sessions,
+callbacks, or futures. It leaves GTK/GLib and native WebViews on their required
+UI thread.
+
+## Current status
+
+The repository implements the contract helpers and a deferred-completion mock.
+It has no native WebView, authentication/header capture, or production caller
+yet. Native Wry behavior, persistent browser state, URL-scoped cookie behavior,
+and request capture remain unverified and need adapter-level tests when that
+work lands.
+
+The shape covers Grayjay's public desktop browser needs, including URL-scoped
+state, navigator/user-agent behavior, and JavaScript-driven browser simulation.
+It does not copy that simulator or claim that a real WebView provides its
+fingerprinting behavior. See the [upstream browser
+builder](https://github.com/futo-org/Grayjay.Desktop/blob/master/Grayjay.ClientServer/Browser/BrowserSimulatorBuilder.cs).
