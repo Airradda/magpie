@@ -23,6 +23,16 @@ adapter must advertise `CookieAccess` only after it has a real safe path for
 the pinned backend. The contract does not turn an asynchronous native callback
 into a blocking cookie call.
 
+`CookieAccess` covers basic jar operations and `CookieQuery` requests without
+a URL. When `CookieQuery::name` is present, every implementation must return
+only cookies with that exact name. URL-scoped queries are separate:
+`CookieQuery::url` requires `CookieUrlFiltering`, which promises that the
+backend applies its native cookie applicability rules for that URL. A backend
+without that capability returns `Unsupported(CookieUrlFiltering)`; it must
+never silently substitute an unfiltered whole-jar result. This keeps basic jar
+access usable on backends whose pinned native API cannot answer origin queries
+honestly, without adding a partial RFC cookie engine to this interface.
+
 ## JavaScript completion
 
 `evaluate_javascript` starts an evaluation and returns a
@@ -38,7 +48,10 @@ evaluation completions.
 
 Each session has one `BrowserProfile`. Plugin identifiers must be non-empty,
 lowercase ASCII file-name components using `a-z`, `0-9`, `.`, `_`, and `-`.
-This rejects path separators and traversal names.
+They may not end in dots and may not use the Windows device basenames `con`,
+`prn`, `aux`, `nul`, `com1` through `com9`, or `lpt1` through `lpt9`, including
+extensions. This rejects path separators, traversal names, and platform path
+aliases before deriving a persistent child directory.
 
 `ProfileStorage::Persistent { root_dir }` is a root, not a final browser data
 directory. `BrowserProfile::persistent_data_dir` derives the final path as
@@ -76,8 +89,9 @@ UI thread.
 
 The repository implements the contract helpers and a deferred-completion mock.
 It has no native WebView, authentication/header capture, or production caller
-yet. Native Wry behavior, persistent browser state, and request capture need
-adapter-level tests when that work lands.
+yet. Native Wry behavior, persistent browser state, URL-scoped cookie behavior,
+and request capture remain unverified and need adapter-level tests when that
+work lands.
 
 The shape covers Grayjay's public desktop browser needs, including URL-scoped
 state, navigator/user-agent behavior, and JavaScript-driven browser simulation.

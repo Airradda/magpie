@@ -40,6 +40,10 @@ pub trait BrowserSession {
     fn lifecycle(&self) -> BrowserLifecycle;
 
     fn navigate(&mut self, request: NavigationRequest) -> BrowserResult<NavigationId>;
+    /// Returns cookies matching every supplied query field. A URL-bearing
+    /// query requires `CookieUrlFiltering` and must use the backend's native
+    /// applicability rules; an implementation must not fall back to its whole
+    /// cookie jar when it cannot honor that restriction.
     fn cookies(&mut self, query: CookieQuery) -> BrowserResult<Vec<BrowserCookie>>;
     fn set_cookie(&mut self, cookie: BrowserCookie) -> BrowserResult<()>;
     fn delete_cookie(&mut self, key: CookieKey) -> BrowserResult<()>;
@@ -107,15 +111,23 @@ pub struct PluginProfileId(pub String);
 impl PluginProfileId {
     /// Valid identifiers are non-empty lowercase ASCII file-name components:
     /// `a-z`, `0-9`, `.`, `_`, and `-`. At least one alphanumeric character is
-    /// required, so `.` and `..` are rejected.
+    /// required, so `.` and `..` are rejected. They cannot end in dots or use
+    /// Windows reserved device basenames, including with an extension. This
+    /// keeps the persistent child-path mapping injective across platforms.
     pub fn validate(&self) -> BrowserResult<()> {
+        let basename = self.0.split('.').next().unwrap_or_default();
+        let reserved_windows_device = matches!(basename, "con" | "prn" | "aux" | "nul")
+            || matches!(basename.as_bytes(), [b'c', b'o', b'm', b'1'..=b'9'])
+            || matches!(basename.as_bytes(), [b'l', b'p', b't', b'1'..=b'9']);
         let valid = !self.0.is_empty()
+            && !self.0.ends_with('.')
             && self.0.bytes().all(|byte| {
                 byte.is_ascii_lowercase()
                     || byte.is_ascii_digit()
                     || matches!(byte, b'.' | b'_' | b'-')
             })
-            && self.0.bytes().any(|byte| byte.is_ascii_alphanumeric());
+            && self.0.bytes().any(|byte| byte.is_ascii_alphanumeric())
+            && !reserved_windows_device;
         if valid {
             Ok(())
         } else {
@@ -173,6 +185,9 @@ impl BrowserCapabilities {
 pub enum BrowserCapability {
     Navigation,
     CookieAccess,
+    /// Honors `CookieQuery::url` with the native backend's cookie applicability
+    /// rules. This capability is meaningful only together with `CookieAccess`.
+    CookieUrlFiltering,
     JavaScriptEvaluation,
     UserAgentConfiguration,
     PersistentProfileStorage,
@@ -192,9 +207,12 @@ pub struct UserAgent(pub String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CookieQuery {
-    /// Restricts the query to cookies applicable to this URL when the backend
-    /// supports URL-scoped cookie queries.
+    /// Restricts the query to cookies applicable to this URL. A query with a
+    /// URL requires `BrowserCapability::CookieUrlFiltering`; a backend that
+    /// cannot honor it returns `Unsupported(CookieUrlFiltering)` rather than
+    /// returning an unfiltered jar.
     pub url: Option<Url>,
+    /// Restricts results to this exact cookie name when present.
     pub name: Option<String>,
 }
 
@@ -336,7 +354,7 @@ pub struct ObservedRequest {
 mod tests {
     use std::{
         cell::RefCell,
-        collections::{BTreeSet, VecDeque},
+        collections::{BTreeMap, BTreeSet, VecDeque},
         rc::Rc,
     };
 
@@ -401,6 +419,7 @@ mod tests {
                 user_agent: options.user_agent,
                 capabilities: self.capabilities.clone(),
                 cookies: Vec::new(),
+                url_cookie_results: BTreeMap::new(),
                 lifecycle: BrowserLifecycle::Open,
                 events: VecDeque::new(),
                 next_navigation: 1,
@@ -419,6 +438,9 @@ mod tests {
         user_agent: Option<UserAgent>,
         capabilities: BrowserCapabilities,
         cookies: Vec<BrowserCookie>,
+        /// Canned native URL-filtered responses. The mock deliberately does
+        /// not implement cookie applicability rules itself.
+        url_cookie_results: BTreeMap<Url, Vec<BrowserCookie>>,
         lifecycle: BrowserLifecycle,
         events: VecDeque<BrowserEvent>,
         next_navigation: u64,
@@ -504,9 +526,22 @@ mod tests {
             Ok(navigation)
         }
 
-        fn cookies(&mut self, _query: CookieQuery) -> BrowserResult<Vec<BrowserCookie>> {
+        fn cookies(&mut self, query: CookieQuery) -> BrowserResult<Vec<BrowserCookie>> {
             self.require(BrowserCapability::CookieAccess)?;
-            Ok(self.cookies.clone())
+            let cookies = match query.url {
+                Some(url) => {
+                    self.require(BrowserCapability::CookieUrlFiltering)?;
+                    self.url_cookie_results
+                        .get(&url)
+                        .cloned()
+                        .unwrap_or_default()
+                }
+                None => self.cookies.clone(),
+            };
+            Ok(cookies
+                .into_iter()
+                .filter(|cookie| query.name.as_ref().is_none_or(|name| cookie.name == *name))
+                .collect())
         }
 
         fn set_cookie(&mut self, cookie: BrowserCookie) -> BrowserResult<()> {
@@ -595,6 +630,52 @@ mod tests {
             secure: true,
             http_only: true,
             same_site: Some(SameSite::Lax),
+        }
+    }
+
+    #[test]
+    fn plugin_profile_ids_reject_platform_path_aliases() {
+        let invalid = [
+            "youtube.",
+            "youtube...",
+            ".",
+            "..",
+            "../youtube",
+            "youtube/child",
+            r"youtube\child",
+        ];
+        for id in invalid {
+            assert_eq!(
+                PluginProfileId(id.into()).validate(),
+                Err(BrowserError::InvalidPluginProfileId(id.into()))
+            );
+        }
+
+        for device in ["con", "prn", "aux", "nul"]
+            .into_iter()
+            .map(String::from)
+            .chain((1..=9).flat_map(|number| [format!("com{number}"), format!("lpt{number}")]))
+        {
+            for suffix in ["", ".txt", ".profile.data"] {
+                let id = format!("{device}{suffix}");
+                assert_eq!(
+                    PluginProfileId(id.clone()).validate(),
+                    Err(BrowserError::InvalidPluginProfileId(id))
+                );
+            }
+        }
+
+        for id in [
+            "youtube",
+            "youtube.v2",
+            "console",
+            "con-fig",
+            "auxiliary",
+            "nul_",
+            "com10",
+            "lpt0",
+        ] {
+            assert_eq!(PluginProfileId(id.into()).validate(), Ok(()));
         }
     }
 
@@ -744,6 +825,53 @@ mod tests {
         assert_eq!(
             patreon.profile().plugin_id,
             PluginProfileId("patreon".into())
+        );
+    }
+
+    #[test]
+    fn url_filtered_cookie_queries_reject_unavailable_filtering_without_jar_fallback() {
+        let url = Url::parse("https://example.com/private").unwrap();
+        let mut backend = MockBackend::new([BrowserCapability::CookieAccess]);
+        let mut session = backend.open(options("youtube")).unwrap();
+        session.set_cookie(cookie("whole-jar")).unwrap();
+
+        assert_eq!(
+            session.cookies(CookieQuery {
+                url: Some(url.clone()),
+                name: None,
+            }),
+            Err(BrowserError::Unsupported(
+                BrowserCapability::CookieUrlFiltering
+            ))
+        );
+        assert_eq!(
+            session
+                .cookies(CookieQuery {
+                    url: None,
+                    name: None,
+                })
+                .unwrap(),
+            vec![cookie("whole-jar")]
+        );
+
+        let mut backend = MockBackend::new([
+            BrowserCapability::CookieAccess,
+            BrowserCapability::CookieUrlFiltering,
+        ]);
+        let mut session = backend.open(options("patreon")).unwrap();
+        session.set_cookie(cookie("whole-jar")).unwrap();
+        session
+            .url_cookie_results
+            .insert(url.clone(), vec![cookie("url-scoped")]);
+
+        assert_eq!(
+            session
+                .cookies(CookieQuery {
+                    url: Some(url),
+                    name: Some("url-scoped".into()),
+                })
+                .unwrap(),
+            vec![cookie("url-scoped")]
         );
     }
 
