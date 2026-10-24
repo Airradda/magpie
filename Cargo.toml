@@ -9,7 +9,8 @@ resolver = "3"
 
 [dependencies]
 # GPUI Community Edition publishes the Rust library name `gpui`.
-gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.2.2", default-features = false }
+# Core display-selection markers are needed in addition to platform backends.
+gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
 gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.1.0", features = ["wayland", "x11"] }
 
 # JavaScript runs outside the UI runtime. Host code must not expose GPUI types.
@@ -17,14 +18,6 @@ rquickjs = { version = "=0.11.0", features = ["full"] }
 
 # Browser support is a separate adapter candidate, not a GPUI element.
 wry = { version = "=0.57.0", default-features = false, features = ["os-webview", "x11"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# The Linux adapter needs these direct bindings for CE-driven GLib dispatch and
-# asynchronous WebKitGTK cookie/JavaScript hooks. Wry keeps the WebView itself.
-gtk = "=0.18.2"
-webkit2gtk = "=2.0.2"
-soup = { package = "soup3", version = "=0.5.0" }
-javascriptcore = { package = "javascriptcore-rs", version = "=1.1.2" }
 
 # Playback
 # The published CE port uses the same GPUI CE revision as this application.
@@ -72,3 +65,11 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Linux adapter needs these direct bindings for CE-driven GLib dispatch and
+# asynchronous WebKitGTK cookie/JavaScript hooks. Wry keeps the WebView itself.
+gtk = "=0.18.2"
+webkit2gtk = "=2.0.2"
+soup = { package = "soup3", version = "=0.5.0" }
+javascriptcore = { package = "javascriptcore-rs", version = "=1.1.2" }
