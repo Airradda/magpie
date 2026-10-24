@@ -1157,6 +1157,41 @@ mod tests {
     }
 
     #[test]
+    fn successful_handle_access_renews_idle_timeout_but_errors_do_not() {
+        let clock = ManualClock::new();
+        let mut plugin = load_with_manual_clock(clock.clone());
+        plugin.enable().expect("enable fixture");
+        let initial = plugin.value_from_json(&json!(1)).expect("initial value");
+        let pager = plugin.call_source("makePager", &[initial]).expect("pager");
+        let handle = plugin.create_handle(&pager).expect("handle");
+        drop(pager);
+
+        clock.advance(Duration::from_secs(8));
+        drop(
+            plugin
+                .get_handle(handle)
+                .expect("lookup renews at eight seconds"),
+        );
+        clock.advance(Duration::from_secs(8));
+        let increment = plugin.value_from_json(&json!(2)).expect("increment");
+        drop(
+            plugin
+                .call_handle(handle, "next", &[increment])
+                .expect("call renews at sixteen seconds"),
+        );
+        clock.advance(Duration::from_secs(8));
+        assert!(matches!(
+            plugin.call_handle(handle, "explode", &[]),
+            Err(PluginError::JavaScript { .. })
+        ));
+        clock.advance(Duration::from_secs(2));
+        assert!(matches!(
+            plugin.get_handle(handle),
+            Err(PluginError::ExpiredHandle { .. })
+        ));
+    }
+
+    #[test]
     fn handles_reject_disposal_expiry_and_cross_plugin_access() {
         let clock = ManualClock::new();
         let mut plugin = load_with_manual_clock(clock.clone());
