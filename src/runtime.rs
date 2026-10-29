@@ -5,10 +5,12 @@
 //! system.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     marker::PhantomData,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use rquickjs::{
@@ -19,6 +21,68 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The default maximum idle time for an opaque JavaScript handle.
+pub const DEFAULT_HANDLE_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Supplies monotonic time for JavaScript handle expiry.
+///
+/// Implementations must not move backwards. `PluginRuntime::load` uses an
+/// `Instant`-backed clock. Tests and hosts that own a monotonic event loop can
+/// provide their own clock through [`PluginRuntime::load_with_handle_policy`].
+pub trait HandleClock {
+    /// Return the current monotonic time relative to an arbitrary origin.
+    fn now(&self) -> Duration;
+}
+
+#[derive(Debug)]
+struct MonotonicHandleClock {
+    started_at: Instant,
+}
+
+impl Default for MonotonicHandleClock {
+    fn default() -> Self {
+        Self {
+            started_at: Instant::now(),
+        }
+    }
+}
+
+impl HandleClock for MonotonicHandleClock {
+    fn now(&self) -> Duration {
+        self.started_at.elapsed()
+    }
+}
+
+/// Expiry policy for opaque JavaScript handles.
+///
+/// An active handle expires after this much time without a successful lookup or
+/// method call. Creating a handle also runs cleanup for every expired handle in
+/// the plugin runtime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HandlePolicy {
+    /// Maximum time a handle may remain unused before its QuickJS value drops.
+    pub idle_timeout: Duration,
+}
+
+impl Default for HandlePolicy {
+    fn default() -> Self {
+        Self {
+            idle_timeout: DEFAULT_HANDLE_IDLE_TIMEOUT,
+        }
+    }
+}
+
+/// An opaque identifier for a JavaScript value in one plugin runtime.
+///
+/// This identifier does not borrow or retain the runtime. It is only useful
+/// with the runtime that created it. Runtime IDs and never-reused local IDs
+/// prevent a stale handle from selecting a later value.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PluginHandle {
+    runtime_id: u64,
+    local_id: u64,
+}
 
 /// The lifecycle state of one loaded Grayjay script.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +112,30 @@ pub enum PluginError {
         expected_runtime: u64,
         actual_runtime: u64,
     },
+
+    #[error(
+        "plugin {plugin_id} received a JavaScript handle from runtime {actual_runtime}, expected runtime {expected_runtime}"
+    )]
+    WrongHandleRuntime {
+        expected_runtime: u64,
+        actual_runtime: u64,
+        plugin_id: String,
+    },
+
+    #[error("plugin {plugin_id} does not know this JavaScript handle")]
+    UnknownHandle { plugin_id: String },
+
+    #[error("plugin {plugin_id} already disposed this JavaScript handle")]
+    DisposedHandle { plugin_id: String },
+
+    #[error("plugin {plugin_id} expired this JavaScript handle")]
+    ExpiredHandle { plugin_id: String },
+
+    #[error("plugin {plugin_id} cannot allocate another JavaScript handle")]
+    HandleIdExhausted { plugin_id: String },
+
+    #[error("plugin {plugin_id} requires a non-zero JavaScript handle idle timeout")]
+    InvalidHandleTimeout { plugin_id: String },
 
     #[error("could not encode {name} as JSON: {source}")]
     JsonEncode {
@@ -99,10 +187,107 @@ struct PluginHost {
 
     // Persistent values must precede `context` and `runtime`: Rust drops fields
     // in declaration order, so QuickJS values disappear before their host.
+    handles: RefCell<HandleRegistry>,
     source: Persistent<Value<'static>>,
     config: Persistent<Value<'static>>,
+    handle_policy: HandlePolicy,
+    handle_clock: Box<dyn HandleClock>,
     context: Context,
     runtime: Runtime,
+}
+
+/// QuickJS values owned by opaque host handles.
+///
+/// Tombstones retain no QuickJS value. They make disposal and expiry observable
+/// to a caller while local IDs remain permanently unavailable for reuse.
+struct HandleRegistry {
+    next_id: u64,
+    entries: BTreeMap<u64, HandleEntry>,
+}
+
+enum HandleEntry {
+    Active {
+        value: Persistent<Value<'static>>,
+        last_access: Duration,
+    },
+    Disposed,
+    Expired,
+}
+
+impl Default for HandleRegistry {
+    fn default() -> Self {
+        Self {
+            next_id: 1,
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+impl HandleRegistry {
+    fn expire(&mut self, now: Duration, idle_timeout: Duration) -> usize {
+        let mut expired = 0;
+        for entry in self.entries.values_mut() {
+            if let HandleEntry::Active { last_access, .. } = entry
+                && now.saturating_sub(*last_access) >= idle_timeout
+            {
+                *entry = HandleEntry::Expired;
+                expired += 1;
+            }
+        }
+        expired
+    }
+
+    fn insert(&mut self, value: Persistent<Value<'static>>, now: Duration) -> Option<u64> {
+        let local_id = self.next_id;
+        self.next_id = self.next_id.checked_add(1)?;
+        self.entries.insert(
+            local_id,
+            HandleEntry::Active {
+                value,
+                last_access: now,
+            },
+        );
+        Some(local_id)
+    }
+
+    fn lookup(&self, local_id: u64) -> Result<Persistent<Value<'static>>, HandleLookupError> {
+        match self.entries.get(&local_id) {
+            Some(HandleEntry::Active { value, .. }) => Ok(value.clone()),
+            Some(HandleEntry::Disposed) => Err(HandleLookupError::Disposed),
+            Some(HandleEntry::Expired) => Err(HandleLookupError::Expired),
+            None => Err(HandleLookupError::Unknown),
+        }
+    }
+
+    fn touch(&mut self, local_id: u64, now: Duration) -> Result<(), HandleLookupError> {
+        match self.entries.get_mut(&local_id) {
+            Some(HandleEntry::Active { last_access, .. }) => {
+                *last_access = now;
+                Ok(())
+            }
+            Some(HandleEntry::Disposed) => Err(HandleLookupError::Disposed),
+            Some(HandleEntry::Expired) => Err(HandleLookupError::Expired),
+            None => Err(HandleLookupError::Unknown),
+        }
+    }
+
+    fn dispose(&mut self, local_id: u64) -> Result<(), HandleLookupError> {
+        match self.entries.get_mut(&local_id) {
+            Some(entry @ HandleEntry::Active { .. }) => {
+                *entry = HandleEntry::Disposed;
+                Ok(())
+            }
+            Some(HandleEntry::Disposed) => Err(HandleLookupError::Disposed),
+            Some(HandleEntry::Expired) => Err(HandleLookupError::Expired),
+            None => Err(HandleLookupError::Unknown),
+        }
+    }
+}
+
+enum HandleLookupError {
+    Unknown,
+    Disposed,
+    Expired,
 }
 
 /// A loaded plugin runtime.
@@ -137,7 +322,31 @@ impl PluginRuntime {
         script: &str,
         config: &JsonValue,
     ) -> Result<Self, PluginError> {
+        Self::load_with_handle_policy(
+            plugin_id,
+            script,
+            config,
+            HandlePolicy::default(),
+            MonotonicHandleClock::default(),
+        )
+    }
+
+    /// Create a plugin runtime with an explicit opaque-handle expiry policy.
+    ///
+    /// `clock` must be monotonic and must not retain the returned runtime. This
+    /// keeps opaque IDs independent of host ownership and prevents a host-side
+    /// reference cycle. An idle timeout of zero is rejected.
+    pub fn load_with_handle_policy(
+        plugin_id: impl Into<String>,
+        script: &str,
+        config: &JsonValue,
+        handle_policy: HandlePolicy,
+        handle_clock: impl HandleClock + 'static,
+    ) -> Result<Self, PluginError> {
         let plugin_id = plugin_id.into();
+        if handle_policy.idle_timeout.is_zero() {
+            return Err(PluginError::InvalidHandleTimeout { plugin_id });
+        }
         let runtime = Runtime::new().map_err(|error| {
             Self::quickjs_error_without_context(&plugin_id, "creating the QuickJS runtime", error)
         })?;
@@ -177,8 +386,11 @@ impl PluginRuntime {
                 plugin_id,
                 runtime_id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
                 state: Cell::new(PluginState::Loaded),
+                handles: RefCell::new(HandleRegistry::default()),
                 source,
                 config,
+                handle_policy,
+                handle_clock: Box::new(handle_clock),
                 context,
                 runtime,
             }),
@@ -313,6 +525,82 @@ impl PluginRuntime {
         serde_json::from_str(&text).map_err(|source| PluginError::JsonDecode { source })
     }
 
+    /// Store a returned JavaScript value behind an opaque host-owned handle.
+    ///
+    /// The registry clones the engine-owned `Persistent` value. No JSON
+    /// conversion occurs, so methods, object identity, and mutations survive
+    /// later host calls and garbage collection. The returned ID does not borrow
+    /// this runtime and therefore can be kept by independent host requests.
+    pub fn create_handle(&self, value: &PluginValue<'_>) -> Result<PluginHandle, PluginError> {
+        self.check_value(value)?;
+        let now = self.host.handle_clock.now();
+        let mut handles = self.host.handles.borrow_mut();
+        handles.expire(now, self.host.handle_policy.idle_timeout);
+        let local_id = handles.insert(value.value.clone(), now).ok_or_else(|| {
+            PluginError::HandleIdExhausted {
+                plugin_id: self.host.plugin_id.clone(),
+            }
+        })?;
+        Ok(PluginHandle {
+            runtime_id: self.host.runtime_id,
+            local_id,
+        })
+    }
+
+    /// Restore a value stored behind an opaque JavaScript handle.
+    ///
+    /// A successful lookup renews the handle's idle timeout. The returned
+    /// [`PluginValue`] still borrows this runtime and must not outlive it.
+    pub fn get_handle(&self, handle: PluginHandle) -> Result<PluginValue<'_>, PluginError> {
+        let value = self.handle_value(handle)?;
+        self.touch_handle(handle)?;
+        Ok(self.retained(value))
+    }
+
+    /// Call a method with the retained object as JavaScript `this`.
+    ///
+    /// This is the request-oriented counterpart to [`Self::call_method`]. It
+    /// renews the handle timeout without requiring a caller to hold a borrowed
+    /// [`PluginValue`] between requests.
+    pub fn call_handle<'runtime>(
+        &'runtime self,
+        handle: PluginHandle,
+        method: &str,
+        arguments: &[PluginValue<'runtime>],
+    ) -> Result<PluginValue<'runtime>, PluginError> {
+        self.require_enabled()?;
+        let receiver = self.handle_value(handle)?;
+        let arguments = self.arguments(arguments)?;
+        let value = self.invoke(method, &receiver, method, &arguments)?;
+        self.touch_handle(handle)?;
+        Ok(self.retained(value))
+    }
+
+    /// Dispose a handle and immediately release its engine-owned value.
+    ///
+    /// Disposal does not run JavaScript. A disposed ID remains a tombstone, so
+    /// it cannot be reused to select another value.
+    pub fn dispose_handle(&self, handle: PluginHandle) -> Result<(), PluginError> {
+        self.check_handle_runtime(handle)?;
+        self.host
+            .handles
+            .borrow_mut()
+            .dispose(handle.local_id)
+            .map_err(|error| self.handle_lookup_error(error))
+    }
+
+    /// Release every idle handle whose timeout has elapsed.
+    ///
+    /// Hosts can call this at deterministic request or timer boundaries. Normal
+    /// create and lookup operations also run this cleanup.
+    pub fn cleanup_expired_handles(&self) -> usize {
+        let now = self.host.handle_clock.now();
+        self.host
+            .handles
+            .borrow_mut()
+            .expire(now, self.host.handle_policy.idle_timeout)
+    }
+
     /// Call an enabled `source` method with retained JavaScript arguments.
     pub fn call_source<'runtime>(
         &'runtime self,
@@ -356,6 +644,54 @@ impl PluginRuntime {
             Err(PluginError::NotEnabled {
                 plugin_id: self.host.plugin_id.clone(),
             })
+        }
+    }
+
+    fn handle_value(
+        &self,
+        handle: PluginHandle,
+    ) -> Result<Persistent<Value<'static>>, PluginError> {
+        self.check_handle_runtime(handle)?;
+        let now = self.host.handle_clock.now();
+        let mut handles = self.host.handles.borrow_mut();
+        handles.expire(now, self.host.handle_policy.idle_timeout);
+        handles
+            .lookup(handle.local_id)
+            .map_err(|error| self.handle_lookup_error(error))
+    }
+
+    fn touch_handle(&self, handle: PluginHandle) -> Result<(), PluginError> {
+        let now = self.host.handle_clock.now();
+        self.host
+            .handles
+            .borrow_mut()
+            .touch(handle.local_id, now)
+            .map_err(|error| self.handle_lookup_error(error))
+    }
+
+    fn check_handle_runtime(&self, handle: PluginHandle) -> Result<(), PluginError> {
+        if handle.runtime_id == self.host.runtime_id {
+            Ok(())
+        } else {
+            Err(PluginError::WrongHandleRuntime {
+                expected_runtime: self.host.runtime_id,
+                actual_runtime: handle.runtime_id,
+                plugin_id: self.host.plugin_id.clone(),
+            })
+        }
+    }
+
+    fn handle_lookup_error(&self, error: HandleLookupError) -> PluginError {
+        match error {
+            HandleLookupError::Unknown => PluginError::UnknownHandle {
+                plugin_id: self.host.plugin_id.clone(),
+            },
+            HandleLookupError::Disposed => PluginError::DisposedHandle {
+                plugin_id: self.host.plugin_id.clone(),
+            },
+            HandleLookupError::Expired => PluginError::ExpiredHandle {
+                plugin_id: self.host.plugin_id.clone(),
+            },
         }
     }
 
@@ -480,9 +816,57 @@ impl PluginRuntime {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
     use serde_json::json;
 
-    use super::{PluginError, PluginRuntime, PluginState};
+    use super::{HandleClock, HandlePolicy, PluginError, PluginRuntime, PluginState};
+
+    #[derive(Clone)]
+    struct ManualClock(Rc<Cell<Duration>>);
+
+    impl ManualClock {
+        fn new() -> Self {
+            Self(Rc::new(Cell::new(Duration::ZERO)))
+        }
+
+        fn advance(&self, duration: Duration) {
+            self.0.set(self.0.get() + duration);
+        }
+    }
+
+    impl HandleClock for ManualClock {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+    }
+
+    fn load_with_manual_clock(clock: ManualClock) -> PluginRuntime {
+        PluginRuntime::load_with_handle_policy(
+            "handles",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.makePager = function (initial) {
+                    const pager = {
+                        total: initial,
+                        next: function (increment) {
+                            this.total += increment;
+                            return { total: this.total, same: this === pager };
+                        },
+                        explode: function () { throw new Error("handle method failed"); }
+                    };
+                    return pager;
+                };
+            "#,
+            &json!({}),
+            HandlePolicy {
+                idle_timeout: Duration::from_secs(10),
+            },
+            clock,
+        )
+        .expect("load handle fixture")
+    }
 
     const LIFECYCLE_FIXTURE: &str = r#"
         source.enable = function (received, settings, savedState) {
@@ -737,6 +1121,191 @@ mod tests {
     }
 
     #[test]
+    fn handles_preserve_identity_this_binding_and_mutation_across_requests() {
+        let clock = ManualClock::new();
+        let mut plugin = load_with_manual_clock(clock.clone());
+        plugin.enable().expect("enable fixture");
+        let initial = plugin
+            .value_from_json(&json!(3))
+            .expect("create initial value");
+        let pager = plugin
+            .call_source("makePager", &[initial])
+            .expect("make pager");
+        let handle = plugin.create_handle(&pager).expect("create handle");
+        drop(pager);
+
+        plugin.collect_garbage();
+        let increment = plugin.value_from_json(&json!(2)).expect("create increment");
+        let result = plugin
+            .call_handle(handle, "next", &[increment])
+            .expect("call pager through handle");
+        assert_eq!(
+            plugin.value_to_json(&result).expect("serialize result"),
+            json!({ "total": 5, "same": true })
+        );
+
+        // A second request restores the same JavaScript object after GC.
+        drop(result);
+        plugin.collect_garbage();
+        let increment = plugin.value_from_json(&json!(4)).expect("create increment");
+        let result = plugin
+            .call_handle(handle, "next", &[increment])
+            .expect("call pager a second time");
+        assert_eq!(
+            plugin.value_to_json(&result).expect("serialize result"),
+            json!({ "total": 9, "same": true })
+        );
+    }
+
+    #[test]
+    fn successful_handle_access_renews_idle_timeout_but_errors_do_not() {
+        let clock = ManualClock::new();
+        let mut plugin = load_with_manual_clock(clock.clone());
+        plugin.enable().expect("enable fixture");
+        let initial = plugin.value_from_json(&json!(1)).expect("initial value");
+        let pager = plugin.call_source("makePager", &[initial]).expect("pager");
+        let handle = plugin.create_handle(&pager).expect("handle");
+        drop(pager);
+
+        clock.advance(Duration::from_secs(8));
+        drop(
+            plugin
+                .get_handle(handle)
+                .expect("lookup renews at eight seconds"),
+        );
+        clock.advance(Duration::from_secs(8));
+        let increment = plugin.value_from_json(&json!(2)).expect("increment");
+        drop(
+            plugin
+                .call_handle(handle, "next", &[increment])
+                .expect("call renews at sixteen seconds"),
+        );
+        clock.advance(Duration::from_secs(8));
+        assert!(matches!(
+            plugin.call_handle(handle, "explode", &[]),
+            Err(PluginError::JavaScript { .. })
+        ));
+        clock.advance(Duration::from_secs(2));
+        assert!(matches!(
+            plugin.get_handle(handle),
+            Err(PluginError::ExpiredHandle { .. })
+        ));
+    }
+
+    #[test]
+    fn handles_reject_disposal_expiry_and_cross_plugin_access() {
+        let clock = ManualClock::new();
+        let mut plugin = load_with_manual_clock(clock.clone());
+        plugin.enable().expect("enable fixture");
+        let initial = plugin
+            .value_from_json(&json!(1))
+            .expect("create initial value");
+        let pager = plugin
+            .call_source("makePager", &[initial])
+            .expect("make pager");
+        let disposed = plugin.create_handle(&pager).expect("create handle");
+        plugin.dispose_handle(disposed).expect("dispose handle");
+        assert!(matches!(
+            plugin.get_handle(disposed),
+            Err(PluginError::DisposedHandle { .. })
+        ));
+        assert!(matches!(
+            plugin.dispose_handle(disposed),
+            Err(PluginError::DisposedHandle { .. })
+        ));
+
+        let expiring = plugin.create_handle(&pager).expect("create handle");
+        clock.advance(Duration::from_secs(10));
+        assert_eq!(plugin.cleanup_expired_handles(), 1);
+        assert!(matches!(
+            plugin.get_handle(expiring),
+            Err(PluginError::ExpiredHandle { .. })
+        ));
+
+        let mut other = load_with_manual_clock(ManualClock::new());
+        other.enable().expect("enable other fixture");
+        assert!(matches!(
+            other.get_handle(expiring),
+            Err(PluginError::WrongHandleRuntime { .. })
+        ));
+    }
+
+    #[test]
+    fn handle_method_exceptions_keep_javascript_context() {
+        let clock = ManualClock::new();
+        let mut plugin = load_with_manual_clock(clock.clone());
+        plugin.enable().expect("enable fixture");
+        let initial = plugin
+            .value_from_json(&json!(1))
+            .expect("create initial value");
+        let pager = plugin
+            .call_source("makePager", &[initial])
+            .expect("make pager");
+        let handle = plugin.create_handle(&pager).expect("create handle");
+
+        let error = match plugin.call_handle(handle, "explode", &[]) {
+            Ok(_) => panic!("handle exception should surface"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("plugin handles failed while explode: handle method failed")
+        );
+        clock.advance(Duration::from_secs(10));
+        assert_eq!(plugin.cleanup_expired_handles(), 1);
+        assert!(matches!(
+            plugin.get_handle(handle),
+            Err(PluginError::ExpiredHandle { .. })
+        ));
+    }
+
+    #[test]
+    fn handle_ids_cannot_reach_a_replacement_runtime_after_teardown() {
+        let handle = {
+            let mut plugin = load_with_manual_clock(ManualClock::new());
+            plugin.enable().expect("enable fixture");
+            let pager = {
+                let initial = plugin
+                    .value_from_json(&json!(1))
+                    .expect("create initial value");
+                plugin
+                    .call_source("makePager", &[initial])
+                    .expect("make pager")
+            };
+            let handle = plugin.create_handle(&pager).expect("create handle");
+            drop(pager);
+            // Only the registry retains a QuickJS value when teardown starts.
+            plugin.unload().expect("unload fixture");
+            handle
+        };
+
+        let replacement = load_with_manual_clock(ManualClock::new());
+        assert!(matches!(
+            replacement.get_handle(handle),
+            Err(PluginError::WrongHandleRuntime { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_a_zero_handle_timeout() {
+        let result = PluginRuntime::load_with_handle_policy(
+            "zero-timeout",
+            "",
+            &json!({}),
+            HandlePolicy {
+                idle_timeout: Duration::ZERO,
+            },
+            ManualClock::new(),
+        );
+        let error = match result {
+            Ok(_) => panic!("zero timeout is ambiguous for host requests"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, PluginError::InvalidHandleTimeout { .. }));
+    }
+
+    #[test]
     fn grayjay_model_callbacks_keep_their_receiver_and_retained_mutation() {
         let mut plugin = PluginRuntime::load(
             "model-callbacks",
@@ -772,9 +1341,12 @@ mod tests {
         let comment = plugin
             .call_source("makeComment", &[])
             .expect("return comment with callback");
+        let comment_handle = plugin.create_handle(&comment).expect("retain model handle");
+        drop(comment);
+        plugin.collect_garbage();
         let increment = plugin.value_from_json(&json!(3)).expect("create increment");
         let comment = plugin
-            .call_method(&comment, "getReplies", &[increment])
+            .call_handle(comment_handle, "getReplies", &[increment])
             .expect("invoke preserved comment callback");
         assert_eq!(
             plugin
@@ -793,8 +1365,13 @@ mod tests {
         let details = plugin
             .call_source("makeDetails", &[])
             .expect("return details with callback");
+        let details_handle = plugin
+            .create_handle(&details)
+            .expect("retain details handle");
+        drop(details);
+        plugin.collect_garbage();
         let details = plugin
-            .call_method(&details, "getContentRecommendations", &[])
+            .call_handle(details_handle, "getContentRecommendations", &[])
             .expect("invoke preserved recommendation callback");
         assert_eq!(
             plugin
