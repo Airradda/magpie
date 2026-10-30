@@ -380,6 +380,7 @@ impl PluginRuntime {
                 let source = Object::new(ctx.clone())?;
                 let config = ctx.json_parse(config_json.as_str())?;
 
+                ctx.eval::<(), _>(include_str!("models/grayjay.js"))?;
                 globals.set("source", source)?;
                 globals.set("config", config.clone())?;
                 ctx.eval::<(), _>(script)?;
@@ -1395,5 +1396,343 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, PluginError::InvalidHandleTimeout { .. }));
+    }
+
+    #[test]
+    fn grayjay_model_callbacks_keep_their_receiver_and_retained_mutation() {
+        let mut plugin = PluginRuntime::load(
+            "model-callbacks",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.makeComment = function () {
+                    let comment;
+                    const callback = function (increment) {
+                        if (this !== comment) throw new Error("comment receiver changed");
+                        this.context.calls += increment;
+                        return this;
+                    };
+                    comment = new PlatformComment({ context: { calls: 0 }, getReplies: callback });
+                    return comment;
+                };
+                source.makeDetails = function () {
+                    let details;
+                    const callback = function () {
+                        if (this !== details) throw new Error("detail receiver changed");
+                        this.recommendationCalls = (this.recommendationCalls || 0) + 1;
+                        return this;
+                    };
+                    details = new PlatformVideoDetails({ getContentRecommendations: callback });
+                    return details;
+                };
+            "#,
+            &json!({}),
+        )
+        .expect("load model callback fixture");
+        plugin.enable().expect("enable model callback fixture");
+
+        let comment = plugin
+            .call_source("makeComment", &[])
+            .expect("return comment with callback");
+        let comment_handle = plugin.create_handle(&comment).expect("retain model handle");
+        drop(comment);
+        plugin.collect_garbage();
+        let increment = plugin.value_from_json(&json!(3)).expect("create increment");
+        let comment = plugin
+            .call_handle(comment_handle, "getReplies", &[increment])
+            .expect("invoke preserved comment callback");
+        assert_eq!(
+            plugin
+                .value_to_json(&comment)
+                .expect("serialize mutated comment"),
+            json!({
+                "plugin_type": "Comment", "contextUrl": "", "author": {
+                    "id": { "platform": "", "claimType": 0, "claimFieldType": -1 },
+                    "name": "", "url": "", "thumbnail": null,
+                },
+                "message": "", "rating": { "type": 1, "likes": 0 }, "date": 0,
+                "replyCount": 0, "context": { "calls": 3 },
+            })
+        );
+
+        let details = plugin
+            .call_source("makeDetails", &[])
+            .expect("return details with callback");
+        let details_handle = plugin
+            .create_handle(&details)
+            .expect("retain details handle");
+        drop(details);
+        plugin.collect_garbage();
+        let details = plugin
+            .call_handle(details_handle, "getContentRecommendations", &[])
+            .expect("invoke preserved recommendation callback");
+        assert_eq!(
+            plugin
+                .value_to_json(&details)
+                .expect("serialize mutated details"),
+            json!({
+                "contentType": 1,
+                "id": { "platform": "", "claimType": 0, "claimFieldType": -1 },
+                "name": "", "thumbnails": { "sources": [] }, "datetime": 0, "url": "",
+                "plugin_type": "PlatformVideoDetails", "duration": -1, "viewCount": -1,
+                "playbackTime": -1, "isLive": false, "isShort": false,
+                "description": "", "video": {}, "dash": null, "hls": null, "live": null,
+                "rating": null, "subtitles": [], "recommendationCalls": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn grayjay_pager_defaults_are_terminal_and_subclasses_may_return_self() {
+        let mut plugin = PluginRuntime::load(
+            "pager-defaults",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.inspect = function () {
+                    const context = { cursor: "kept" };
+                    const pagerChecks = [
+                        [new ContentPager([1], true, context), ContentPager],
+                        [new VideoPager([1], true, context), VideoPager],
+                        [new ChannelPager([1], true, context), ChannelPager],
+                        [new PlaylistPager([1], true, context), PlaylistPager],
+                        [new CommentPager([1], true, context), CommentPager],
+                        [new LiveEventPager([1], true, context), LiveEventPager],
+                    ].map(([pager, expectedType]) => {
+                        const next = pager.nextPage();
+                        return {
+                            same: next === pager, type: next instanceof expectedType,
+                            results: next.results.length, hasMore: next.hasMore,
+                            sameContext: next.context === context,
+                        };
+                    });
+                    class SelfVideoPager extends VideoPager {
+                        nextPage() { return this; }
+                    }
+                    const selfPager = new SelfVideoPager([1], true, context);
+                    return {
+                        pagerChecks,
+                        subclassCanReturnSelf: selfPager.nextPage() === selfPager,
+                    };
+                };
+            "#,
+            &json!({}),
+        )
+        .expect("load pager fixture");
+        plugin.enable().expect("enable pager fixture");
+        let result = plugin.call_source("inspect", &[]).expect("inspect pagers");
+        assert_eq!(
+            plugin
+                .value_to_json(&result)
+                .expect("serialize pager inspection"),
+            json!({
+                "pagerChecks": [
+                    { "same": false, "type": true, "results": 0, "hasMore": false, "sameContext": true },
+                    { "same": false, "type": true, "results": 0, "hasMore": false, "sameContext": true },
+                    { "same": false, "type": true, "results": 0, "hasMore": false, "sameContext": true },
+                    { "same": false, "type": true, "results": 0, "hasMore": false, "sameContext": true },
+                    { "same": false, "type": true, "results": 0, "hasMore": false, "sameContext": true },
+                    { "same": false, "type": true, "results": 0, "hasMore": false, "sameContext": true },
+                ],
+                "subclassCanReturnSelf": true,
+            })
+        );
+    }
+
+    #[test]
+    fn grayjay_current_defaults_constants_and_data_constructors_match_source() {
+        let mut plugin = PluginRuntime::load(
+            "model-data",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.models = function () {
+                    const live = new HLSSource({ url: "live.m3u8" });
+                    const current = new PlatformVideoDetails({ live: live });
+                    const legacy = new PlatformVideoDetails({ live: [{ name: "legacy" }] });
+                    let filterError;
+                    try { new FilterGroup(); } catch (error) {
+                        filterError = {
+                            scriptException: error instanceof ScriptException,
+                            pluginType: error.plugin_type, message: error.message,
+                        };
+                    }
+                    const web = new PlatformWebDetails({ html: "<p>web</p>" });
+                    const article = new PlatformArticleDetails({
+                        segments: [new ArticleHeaderSegment("Heading", 2)],
+                    });
+                    const drm = new DashWidevineSource({
+                        url: "stream.mpd", language: Language.ENGLISH, original: true,
+                        licenseUri: "license", serviceCertificate: "cert",
+                    });
+                    const raw = new DashManifestRawSource({ url: "raw.mpd" });
+                    const ump = new UMPSource({ url: "ump" });
+                    const rawAudio = new DashManifestRawAudioSource({ url: "audio.mpd" });
+                    return {
+                        contentThumbnails: new PlatformContent().thumbnails.sources.length,
+                        playlistVideoCount: new PlatformPlaylist().videoCount,
+                        nullPlaybackDateIsUndefined: new PlatformVideo({ playbackDate: null }).playbackDate === undefined,
+                        video: new PlatformVideo({ isShort: 1, playbackTime: 12, playbackDate: 34 }),
+                        source: new VideoUrlSource({ language: Language.ENGLISH, original: true }),
+                        raid: new LiveEventRaid("url", "name", "thumbnail", false),
+                        currentSubtitleCount: current.subtitles.length,
+                        currentLiveType: current.live.plugin_type,
+                        legacySubtitle: legacy.subtitles[0].name,
+                        filterError,
+                        type: Type.Feed.Shorts,
+                        language: Language.UNKNOWN,
+                        web: { type: web.plugin_type, contentType: web.contentType, html: web.html },
+                        article: { type: article.plugin_type, segmentType: article.segments[0].type },
+                        drm: {
+                            type: drm.plugin_type, language: drm.language, original: drm.original,
+                            licenseUri: drm.licenseUri, certificate: drm.serviceCertificate,
+                        },
+                        raw: { type: raw.plugin_type, language: raw.language },
+                        ump: { type: ump.plugin_type, clientName: ump.clientName, formats: ump.videoFormats.length },
+                        rawAudio: { type: rawAudio.plugin_type, manifest: rawAudio.manifest },
+                    };
+                };
+            "#,
+            &json!({}),
+        )
+        .expect("load data model fixture");
+        plugin.enable().expect("enable data model fixture");
+        let result = plugin
+            .call_source("models", &[])
+            .expect("instantiate data models");
+        assert_eq!(
+            plugin
+                .value_to_json(&result)
+                .expect("serialize data models"),
+            json!({
+                "contentThumbnails": 0, "playlistVideoCount": -1,
+                "nullPlaybackDateIsUndefined": true,
+                "video": {
+                    "contentType": 1,
+                    "id": { "platform": "", "claimType": 0, "claimFieldType": -1 },
+                    "name": "", "thumbnails": { "sources": [] }, "datetime": 0, "url": "",
+                    "plugin_type": "PlatformVideo", "duration": -1, "viewCount": -1,
+                    "playbackTime": 12, "playbackDate": 34, "isLive": false, "isShort": true,
+                },
+                "source": {
+                    "plugin_type": "VideoUrlSource", "width": 0, "height": 0,
+                    "container": "", "codec": "", "name": "", "bitrate": 0, "duration": 0,
+                    "language": "en", "original": true,
+                },
+                "raid": {
+                    "type": 100, "targetUrl": "url", "targetName": "name",
+                    "targetThumbnail": "thumbnail", "isOutgoing": false,
+                },
+                "currentSubtitleCount": 0, "currentLiveType": "HLSSource", "legacySubtitle": "legacy",
+                "filterError": {
+                    "scriptException": true, "pluginType": "ScriptException",
+                    "message": "No name for filter group",
+                },
+                "type": "SHORTS", "language": "Unknown",
+                "web": { "type": "PlatformWebDetails", "contentType": 7, "html": "<p>web</p>" },
+                "article": { "type": "PlatformArticleDetails", "segmentType": 3 },
+                "drm": {
+                    "type": "DashWidevineSource", "language": "en", "original": true,
+                    "licenseUri": "license", "certificate": "cert",
+                },
+                "raw": { "type": "DashRawSource", "language": "Unknown" },
+                "ump": { "type": "UMPSource", "clientName": 1, "formats": 0 },
+                "rawAudio": { "type": "DashRawAudioSource", "manifest": null },
+            })
+        );
+    }
+
+    #[test]
+    fn installs_old_and_current_grayjay_models_before_plugin_script() {
+        let mut plugin = PluginRuntime::load(
+            "models",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.models = function () {
+                    const id = new PlatformID("video", "v1", "plugin", 2, 1);
+                    const oldVideo = new PlatformVideo({
+                        id: id, name: "old shape", uploadDate: 10,
+                        duration: 12, viewCount: 3, isLive: false,
+                    });
+                    const oldDetails = new PlatformVideoDetails({
+                        id: id, name: "old detail shape", uploadDate: 11,
+                        live: [{ name: "legacy captions" }],
+                    });
+                    const video = new PlatformVideoDetails({
+                        id: id, name: "current shape", datetime: 20,
+                        video: new UnMuxVideoSourceDescriptor(
+                            [new YTVideoSource({ url: "video", itagId: 7 })],
+                            [new YTAudioSource({ url: "audio", audioChannels: 2 })]
+                        ),
+                        subtitles: [{ name: "English", url: "captions.vtt" }],
+                        rating: new RatingLikesDislikes(4, 1),
+                    });
+                    const post = new PlatformPostDetails({
+                        id: id, name: "post", images: ["image"], content: "text",
+                    });
+                    const nested = new PlatformNestedMediaContent({
+                        id: id, name: "nested", contentUrl: "https://example.test/watch",
+                        contentThumbnails: new Thumbnails([new Thumbnail("thumb", 720)]),
+                    });
+                    const channel = new PlatformChannel({
+                        id: "channel", name: "author", links: { website: "https://example.test" },
+                    });
+                    const comment = new Comment({ message: "hello", context: { token: 1 } });
+                    const pager = new LiveEventPager([new LiveEventDonation(5, "name", "thanks")], true, {});
+                    const filters = new ResultCapabilities(["video"], ["recent"], [
+                        new FilterGroup("Date", [new FilterCapability("Today", "today", "today")], false, "date"),
+                    ]);
+                    return {
+                        idValue: id.value, claimType: id.claimType, claimFieldType: id.claimFieldType,
+                        oldUploadDate: oldVideo.datetime, oldDetailDate: oldDetails.datetime,
+                        oldSubtitle: oldDetails.subtitles[0].name, videoType: video.plugin_type,
+                        videoBasePrototype: video instanceof PlatformVideo,
+                        rangeType: video.video.videoSources[0].plugin_type,
+                        rangeItag: video.video.videoSources[0].itagId,
+                        audioChannels: video.video.audioSources[0].audioChannels,
+                        subtitleName: video.subtitles[0].name,
+                        ratingType: video.rating.type,
+                        postType: post.plugin_type, postContent: post.content,
+                        nestedType: nested.contentType, nestedUrl: nested.contentUrl,
+                        channelLinks: channel.links, commentType: comment.plugin_type,
+                        commentDefaultRating: comment.rating.type,
+                        pagerHasMore: pager.hasMorePagers(), pagerRequest: pager.nextRequest,
+                        pagerReturnsLiveEventPager: pager.nextPage() instanceof LiveEventPager,
+                        eventType: pager.results[0].type,
+                        filterId: filters.filters[0].id,
+                        prototypes: {
+                            video: video instanceof PlatformVideoDetails,
+                            comment: comment instanceof PlatformComment,
+                            channel: channel instanceof PlatformChannel,
+                        },
+                    };
+                };
+            "#,
+            &json!({ "id": "kept", "name": "fixture" }),
+        )
+        .expect("load plugin after installing models");
+        plugin.enable().expect("enable model fixture");
+        let result = plugin
+            .call_source("models", &[])
+            .expect("instantiate Grayjay models");
+        assert_eq!(
+            plugin.value_to_json(&result).expect("serialize models"),
+            json!({
+                "idValue": "v1", "claimType": 2, "claimFieldType": 1,
+                "oldUploadDate": 10, "oldDetailDate": 11, "oldSubtitle": "legacy captions",
+                "videoType": "PlatformVideoDetails",
+                "videoBasePrototype": true, "rangeType": "VideoUrlRangeSource", "rangeItag": 7,
+                "audioChannels": 2, "subtitleName": "English", "ratingType": 2,
+                "postType": "PlatformPostDetails", "postContent": "text",
+                "nestedType": 11, "nestedUrl": "https://example.test/watch",
+                "channelLinks": { "website": "https://example.test" },
+                "commentType": "Comment", "commentDefaultRating": 1,
+                "pagerHasMore": true, "pagerRequest": 4000, "pagerReturnsLiveEventPager": true,
+                "eventType": 5,
+                "filterId": "date",
+                "prototypes": { "video": true, "comment": true, "channel": true },
+            })
+        );
     }
 }

@@ -1,0 +1,16 @@
+# Grayjay JavaScript models
+
+`src/models/grayjay.js` installs data constructors in each plugin's QuickJS global before the provider script runs. The constructors are JavaScript classes, so `instanceof`, subclassing, mutable plugin fields, and object prototypes work as they do in Grayjay scripts. The bundle does not import GPUI, Wry, or host packages.
+
+The compatibility check uses two pinned upstream snapshots with different roles:
+
+- The older first-party YouTube plugin declaration at [`c7fff1054fbce40e0bd795b351369127ec2f3e07`](https://github.com/futo-org/grayjay-plugin-youtube/blob/c7fff1054fbce40e0bd795b351369127ec2f3e07/plugin.d.ts). It records legacy names and shapes such as `uploadDate`, `YTVideoSource`, `YTAudioSource`, `Comment`, and the older pager return types. It is an editor declaration, not executable behavior.
+- The executable contract is FUTO Grayjay's pinned [`source.js` at `1c3cb176a6748204da1499d35fbda57032afe742`](https://gitlab.futo.org/videostreaming/grayjay/-/raw/1c3cb176a6748204da1499d35fbda57032afe742/app/src/main/assets/scripts/source.js). It defines the current constructors, defaults, errors, `Type` and `Language` constants, callback fields, and data-only web, article, DRM, raw-manifest, and UMP source models.
+
+The bundle supports `PlatformID`, thumbnails, author links, videos and details, posts and details, web and article models with article segments, nested and locked content, channels, playlists and details, source descriptors, URL/HLS/DASH/DRM/raw-manifest/UMP sources, ratings, comments, filter capabilities, live events, pager types, and the evidenced `Type`, `Language`, and script-exception values. Legacy and current names are provided together where the sources show a transition, including `Comment`/`PlatformComment` and `MuxVideoSourceDescriptor`/`VideoSourceDescriptor`.
+
+`new PlatformID()` deliberately creates an empty ID object. The executable source has a bare `PlatformID()` call in two author defaults, which would throw because classes require `new`; Magpie corrects that local defect. `PlatformVideoDetails` accepts an explicit subtitles array first, then accepts a legacy array in `live`. It never exposes a current live source object as subtitles. The inspected sources do not define a `SubtitleSource` constructor or its fields, so ordinary subtitle objects pass through and no `SubtitleSource` class is claimed.
+
+Every base pager now returns a fresh terminal pager of its own type with empty results, `hasMore: false`, and the same context. `ContentPager` and `VideoPager` do this directly in the executable source. Its other base pager methods reference an absent `Pager` type, so Magpie uses the same typed terminal result rather than reproducing that `ReferenceError`. Plugin subclasses may still return themselves.
+
+The runtime tests instantiate these models through `PluginRuntime::load` and QuickJS. They call preserved comment and recommendation callbacks through retained native values, verify mutation and receiver identity, and cover each base pager plus a self-returning subclass. This validates the documented model subset, not the wider Grayjay host API. `SubtitleSource`, URL/browser helpers, and host-dependent DRM bearer-token conversion remain outside this standalone QuickJS bundle. The latter needs the host HTTP API and is not a data-only constructor.
