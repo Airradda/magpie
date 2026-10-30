@@ -6,7 +6,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     marker::PhantomData,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -21,6 +21,9 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
+
+// Detailed stale-handle diagnostics must not grow with a plugin's lifetime.
+const MAX_RETIRED_HANDLES: usize = 1024;
 
 /// The default maximum idle time for an opaque JavaScript handle.
 pub const DEFAULT_HANDLE_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -198,20 +201,18 @@ struct PluginHost {
 
 /// QuickJS values owned by opaque host handles.
 ///
-/// Tombstones retain no QuickJS value. They make disposal and expiry observable
-/// to a caller while local IDs remain permanently unavailable for reuse.
+/// Only active values participate in expiry scans. A bounded retirement history
+/// provides recent disposal/expiry errors; never-reused IDs reject older ones.
 struct HandleRegistry {
     next_id: u64,
     entries: BTreeMap<u64, HandleEntry>,
+    retired: BTreeMap<u64, HandleLookupError>,
+    retirement_order: VecDeque<u64>,
 }
 
-enum HandleEntry {
-    Active {
-        value: Persistent<Value<'static>>,
-        last_access: Duration,
-    },
-    Disposed,
-    Expired,
+struct HandleEntry {
+    value: Persistent<Value<'static>>,
+    last_access: Duration,
 }
 
 impl Default for HandleRegistry {
@@ -219,22 +220,25 @@ impl Default for HandleRegistry {
         Self {
             next_id: 1,
             entries: BTreeMap::new(),
+            retired: BTreeMap::new(),
+            retirement_order: VecDeque::new(),
         }
     }
 }
 
 impl HandleRegistry {
     fn expire(&mut self, now: Duration, idle_timeout: Duration) -> usize {
-        let mut expired = 0;
-        for entry in self.entries.values_mut() {
-            if let HandleEntry::Active { last_access, .. } = entry
-                && now.saturating_sub(*last_access) >= idle_timeout
-            {
-                *entry = HandleEntry::Expired;
-                expired += 1;
-            }
+        let expired: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| now.saturating_sub(entry.last_access) >= idle_timeout)
+            .map(|(&local_id, _)| local_id)
+            .collect();
+        for &local_id in &expired {
+            self.entries.remove(&local_id);
+            self.retire(local_id, HandleLookupError::Expired);
         }
-        expired
+        expired.len()
     }
 
     fn insert(&mut self, value: Persistent<Value<'static>>, now: Duration) -> Option<u64> {
@@ -242,7 +246,7 @@ impl HandleRegistry {
         self.next_id = self.next_id.checked_add(1)?;
         self.entries.insert(
             local_id,
-            HandleEntry::Active {
+            HandleEntry {
                 value,
                 last_access: now,
             },
@@ -252,38 +256,49 @@ impl HandleRegistry {
 
     fn lookup(&self, local_id: u64) -> Result<Persistent<Value<'static>>, HandleLookupError> {
         match self.entries.get(&local_id) {
-            Some(HandleEntry::Active { value, .. }) => Ok(value.clone()),
-            Some(HandleEntry::Disposed) => Err(HandleLookupError::Disposed),
-            Some(HandleEntry::Expired) => Err(HandleLookupError::Expired),
-            None => Err(HandleLookupError::Unknown),
+            Some(entry) => Ok(entry.value.clone()),
+            None => Err(self.missing(local_id)),
         }
     }
 
     fn touch(&mut self, local_id: u64, now: Duration) -> Result<(), HandleLookupError> {
         match self.entries.get_mut(&local_id) {
-            Some(HandleEntry::Active { last_access, .. }) => {
-                *last_access = now;
+            Some(entry) => {
+                entry.last_access = now;
                 Ok(())
             }
-            Some(HandleEntry::Disposed) => Err(HandleLookupError::Disposed),
-            Some(HandleEntry::Expired) => Err(HandleLookupError::Expired),
-            None => Err(HandleLookupError::Unknown),
+            None => Err(self.missing(local_id)),
         }
     }
 
     fn dispose(&mut self, local_id: u64) -> Result<(), HandleLookupError> {
-        match self.entries.get_mut(&local_id) {
-            Some(entry @ HandleEntry::Active { .. }) => {
-                *entry = HandleEntry::Disposed;
+        match self.entries.remove(&local_id) {
+            Some(_) => {
+                self.retire(local_id, HandleLookupError::Disposed);
                 Ok(())
             }
-            Some(HandleEntry::Disposed) => Err(HandleLookupError::Disposed),
-            Some(HandleEntry::Expired) => Err(HandleLookupError::Expired),
-            None => Err(HandleLookupError::Unknown),
+            None => Err(self.missing(local_id)),
         }
+    }
+
+    fn retire(&mut self, local_id: u64, reason: HandleLookupError) {
+        self.retired.insert(local_id, reason);
+        self.retirement_order.push_back(local_id);
+        if self.retirement_order.len() > MAX_RETIRED_HANDLES {
+            let oldest = self.retirement_order.pop_front().expect("retired handle");
+            self.retired.remove(&oldest);
+        }
+    }
+
+    fn missing(&self, local_id: u64) -> HandleLookupError {
+        self.retired
+            .get(&local_id)
+            .copied()
+            .unwrap_or(HandleLookupError::Unknown)
     }
 }
 
+#[derive(Clone, Copy)]
 enum HandleLookupError {
     Unknown,
     Disposed,
@@ -577,8 +592,9 @@ impl PluginRuntime {
 
     /// Dispose a handle and immediately release its engine-owned value.
     ///
-    /// Disposal does not run JavaScript. A disposed ID remains a tombstone, so
-    /// it cannot be reused to select another value.
+    /// Disposal does not run JavaScript. IDs are never reused. The last 1024
+    /// retired handles keep a detailed disposal/expiry error; older IDs return
+    /// an unknown-handle error and cannot select another value.
     pub fn dispose_handle(&self, handle: PluginHandle) -> Result<(), PluginError> {
         self.check_handle_runtime(handle)?;
         self.host
@@ -819,7 +835,9 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{HandleClock, HandlePolicy, PluginError, PluginRuntime, PluginState};
+    use super::{
+        HandleClock, HandlePolicy, MAX_RETIRED_HANDLES, PluginError, PluginRuntime, PluginState,
+    };
 
     #[derive(Clone)]
     struct ManualClock(Rc<Cell<Duration>>);
@@ -1284,6 +1302,81 @@ mod tests {
             replacement.get_handle(handle),
             Err(PluginError::WrongHandleRuntime { .. })
         ));
+    }
+
+    #[test]
+    fn disposed_handle_churn_keeps_registry_storage_bounded() {
+        let mut plugin = load_with_manual_clock(ManualClock::new());
+        plugin.enable().expect("enable fixture");
+        let value = plugin
+            .value_from_json(&json!({ "kept": true }))
+            .expect("value");
+        let live = plugin.create_handle(&value).expect("live handle");
+        let first = plugin.create_handle(&value).expect("first retired handle");
+        plugin.dispose_handle(first).expect("dispose first");
+
+        for _ in 0..4096 {
+            let handle = plugin.create_handle(&value).expect("transient handle");
+            plugin.dispose_handle(handle).expect("dispose transient");
+        }
+
+        assert_eq!(plugin.host.handles.borrow().entries.len(), 1);
+        assert_eq!(
+            plugin.host.handles.borrow().retired.len(),
+            MAX_RETIRED_HANDLES
+        );
+        assert_eq!(
+            plugin.host.handles.borrow().retirement_order.len(),
+            MAX_RETIRED_HANDLES
+        );
+        assert!(matches!(
+            plugin.get_handle(first),
+            Err(PluginError::UnknownHandle { .. })
+        ));
+        let restored = plugin.get_handle(live).expect("live value survives churn");
+        assert_eq!(
+            plugin.value_to_json(&restored).expect("plain value"),
+            json!({ "kept": true })
+        );
+    }
+
+    #[test]
+    fn expired_handle_churn_removes_values_from_future_expiry_scans() {
+        let clock = ManualClock::new();
+        let mut plugin = load_with_manual_clock(clock.clone());
+        plugin.enable().expect("enable fixture");
+        let value = plugin.value_from_json(&json!(7)).expect("value");
+        let first = plugin.create_handle(&value).expect("first handle");
+        clock.advance(Duration::from_secs(10));
+        assert_eq!(plugin.cleanup_expired_handles(), 1);
+
+        for _ in 0..4096 {
+            let handle = plugin.create_handle(&value).expect("transient handle");
+            clock.advance(Duration::from_secs(10));
+            assert_eq!(plugin.cleanup_expired_handles(), 1);
+            assert!(matches!(
+                plugin.get_handle(handle),
+                Err(PluginError::ExpiredHandle { .. })
+            ));
+        }
+
+        assert_eq!(plugin.host.handles.borrow().entries.len(), 0);
+        assert_eq!(
+            plugin.host.handles.borrow().retired.len(),
+            MAX_RETIRED_HANDLES
+        );
+        assert_eq!(
+            plugin.host.handles.borrow().retirement_order.len(),
+            MAX_RETIRED_HANDLES
+        );
+        assert!(matches!(
+            plugin.get_handle(first),
+            Err(PluginError::UnknownHandle { .. })
+        ));
+        let replacement = plugin.create_handle(&value).expect("new handle");
+        assert_ne!(first, replacement);
+        assert!(plugin.get_handle(first).is_err());
+        assert!(plugin.get_handle(replacement).is_ok());
     }
 
     #[test]
