@@ -40,4 +40,9 @@ The focused `src/runtime.rs` fixtures cover a mutable pager across garbage colle
 
 The runtime supports global scripts that populate `source`, config injection, synchronous lifecycle calls, synchronous source methods, native returned values, opaque persistent handles, and JavaScript error context with the operation and QuickJS stack when available.
 
-It does not yet provide Grayjay packages such as HTTP, DOM parsing, utilities, authentication, module/package loading, promise scheduling, cancellation, resource limits, or browser and UI callbacks. It also does not define the full plugin isolation policy. Those need their own host-package and browser-adapter work.
+The browser-independent [`DOMParser` package](domparser.md) is available as
+global `domParser`. The runtime does not yet provide Grayjay packages such as
+HTTP, utilities, authentication, module/package loading, promise scheduling,
+cancellation, resource limits, or browser and UI callbacks. It also does not
+define the full plugin isolation policy. Those need their own host-package and
+browser-adapter work.

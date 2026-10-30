@@ -20,6 +20,8 @@ use rquickjs::{
 use serde_json::Value as JsonValue;
 use thiserror::Error;
 
+use crate::domparser;
+
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
 
 // Detailed stale-handle diagnostics must not grow with a plugin's lifetime.
@@ -383,6 +385,7 @@ impl PluginRuntime {
                 ctx.eval::<(), _>(include_str!("models/grayjay.js"))?;
                 globals.set("source", source)?;
                 globals.set("config", config.clone())?;
+                domparser::install(&ctx)?;
                 ctx.eval::<(), _>(script)?;
 
                 let source: Value<'_> = globals.get("source")?;

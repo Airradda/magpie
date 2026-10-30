@@ -4146,6 +4146,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "directories",
+ "dom_query",
  "gpui-ce",
  "gpui-video-player",
  "gpui_ce_platform",
