@@ -20,6 +20,8 @@ use rquickjs::{
 use serde_json::Value as JsonValue;
 use thiserror::Error;
 
+use crate::utilities::{DiscardPluginLogSink, PluginLogSink};
+
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
 
 // Detailed stale-handle diagnostics must not grow with a plugin's lifetime.
@@ -346,6 +348,27 @@ impl PluginRuntime {
         )
     }
 
+    /// Create a plugin runtime with an explicit destination for plugin logs.
+    ///
+    /// Logging is opt-in because plugin messages can contain request URLs,
+    /// response fragments, and authentication state. The regular constructors
+    /// use a discard sink.
+    pub fn load_with_log_sink(
+        plugin_id: impl Into<String>,
+        script: &str,
+        config: &JsonValue,
+        log_sink: Rc<dyn PluginLogSink>,
+    ) -> Result<Self, PluginError> {
+        Self::load_with_handle_policy_and_log_sink(
+            plugin_id,
+            script,
+            config,
+            HandlePolicy::default(),
+            MonotonicHandleClock::default(),
+            log_sink,
+        )
+    }
+
     /// Create a plugin runtime with an explicit opaque-handle expiry policy.
     ///
     /// `clock` must be monotonic and must not retain the returned runtime. This
@@ -357,6 +380,28 @@ impl PluginRuntime {
         config: &JsonValue,
         handle_policy: HandlePolicy,
         handle_clock: impl HandleClock + 'static,
+    ) -> Result<Self, PluginError> {
+        Self::load_with_handle_policy_and_log_sink(
+            plugin_id,
+            script,
+            config,
+            handle_policy,
+            handle_clock,
+            Rc::new(DiscardPluginLogSink),
+        )
+    }
+
+    /// Create a plugin runtime with explicit handle and logging policies.
+    ///
+    /// The sink is retained only by callbacks in this plugin's QuickJS context.
+    /// It is never shared with another plugin runtime.
+    pub fn load_with_handle_policy_and_log_sink(
+        plugin_id: impl Into<String>,
+        script: &str,
+        config: &JsonValue,
+        handle_policy: HandlePolicy,
+        handle_clock: impl HandleClock + 'static,
+        log_sink: Rc<dyn PluginLogSink>,
     ) -> Result<Self, PluginError> {
         let plugin_id = plugin_id.into();
         if handle_policy.idle_timeout.is_zero() {
@@ -373,6 +418,7 @@ impl PluginRuntime {
                 name: "plugin config",
                 source,
             })?;
+        let requests_utilities = crate::utilities::requested_by(config);
 
         let (source, config) = context.with(|ctx| {
             let result = (|| {
@@ -381,6 +427,15 @@ impl PluginRuntime {
                 let config = ctx.json_parse(config_json.as_str())?;
 
                 ctx.eval::<(), _>(include_str!("models/grayjay.js"))?;
+                crate::utilities::install_host_helpers(
+                    &ctx,
+                    &globals,
+                    plugin_id.clone(),
+                    log_sink.clone(),
+                )?;
+                if requests_utilities {
+                    crate::utilities::install_utility(&ctx, &globals)?;
+                }
                 globals.set("source", source)?;
                 globals.set("config", config.clone())?;
                 ctx.eval::<(), _>(script)?;
@@ -908,6 +963,50 @@ mod tests {
             return { configName: config.name, events: this.events, argument: argument };
         };
     "#;
+
+    #[test]
+    fn grants_utilities_only_when_the_plugin_configuration_requests_them() {
+        let script = r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.describeUtility = function () {
+                return {
+                    utility: typeof utility,
+                    bridgeLog: typeof bridge.log,
+                    encoded: typeof utility === "object" ? utility.toBase64([10, 2, 1, 1]) : null,
+                };
+            };
+        "#;
+        let mut requested = PluginRuntime::load(
+            "requested-utilities",
+            script,
+            &json!({ "packages": ["Utilities"] }),
+        )
+        .expect("load utility fixture");
+        requested.enable().expect("enable utility fixture");
+        let description = requested
+            .call_source("describeUtility", &[])
+            .expect("describe requested utility package");
+        assert_eq!(
+            requested
+                .value_to_json(&description)
+                .expect("serialize result"),
+            json!({ "utility": "object", "bridgeLog": "function", "encoded": "CgIBAQ" })
+        );
+
+        let mut omitted = PluginRuntime::load("omitted-utilities", script, &json!({}))
+            .expect("load omitted utility fixture");
+        omitted.enable().expect("enable omitted utility fixture");
+        let description = omitted
+            .call_source("describeUtility", &[])
+            .expect("describe omitted utility package");
+        assert_eq!(
+            omitted
+                .value_to_json(&description)
+                .expect("serialize result"),
+            json!({ "utility": "undefined", "bridgeLog": "function", "encoded": null })
+        );
+    }
 
     #[test]
     fn injects_enable_settings_and_saved_state_then_observes_lifecycle() {
