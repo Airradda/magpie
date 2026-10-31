@@ -1,6 +1,6 @@
 //! The small, plugin-scoped part of Grayjay's `Utilities` package.
 //!
-//! The Android host at the pinned Grayjay revision exposes six methods through
+//! The Android host at the pinned Grayjay revision exposes seven methods through
 //! the global `utility` object. This module binds those methods to QuickJS and
 //! adds the JavaScript-only helpers that the same revision's `source.js`
 //! prelude supplies: `URLSearchParams`, `encodePathSegment`, `btoa`, and
@@ -80,9 +80,13 @@ fn to_base64(value: Value<'_>) -> Result<String> {
 }
 
 fn from_base64<'js>(ctx: Ctx<'js>, value: String) -> Result<TypedArray<'js, u8>> {
+    let encoded: Vec<u8> = value
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
     let bytes = general_purpose::STANDARD
-        .decode(value.as_bytes())
-        .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(value.as_bytes()))
+        .decode(&encoded)
+        .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(&encoded))
         .map_err(|_| Error::new_from_js("base64 string", "byte array"))?;
     TypedArray::new(ctx, bytes)
 }
@@ -159,7 +163,7 @@ const JAVASCRIPT_HELPERS: &str = r#"
     if (typeof globalThis.URLSearchParams === "undefined") {
         globalThis.URLSearchParams = class URLSearchParams {
             constructor(init) {
-                this._entries = {};
+                this._entries = Object.create(null);
                 if (typeof init === "string") {
                     if (init !== "") {
                         init = init.replace(/^\?/, "");
@@ -170,7 +174,7 @@ const JAVASCRIPT_HELPERS: &str = r#"
                         }
                     }
                 } else if (init instanceof globalThis.URLSearchParams) {
-                    init.forEach((value, name) => this.append(value, name));
+                    init.forEach((value, name) => this.append(name, value));
                 }
             }
             append(name, value) {
@@ -190,7 +194,11 @@ const JAVASCRIPT_HELPERS: &str = r#"
                     }
                 }
             }
-            keys() { return Object.keys(this._entries)[Symbol.iterator](); }
+            keys() {
+                const keys = [];
+                this.forEach((value, name) => keys.push(name));
+                return keys[Symbol.iterator]();
+            }
             values() {
                 const values = [];
                 this.forEach(value => values.push(value));
@@ -232,20 +240,21 @@ const JAVASCRIPT_HELPERS: &str = r#"
     if (typeof globalThis.atob !== "function") {
         globalThis.atob = function (input) {
             input = String(input).replace(/[\t\n\f\r ]/g, "");
-            if (input.length % 4 === 1 || /[^+a-zA-Z0-9/]/.test(input.replace(/==?$/, ""))) {
+            if (input.length % 4 === 0) input = input.replace(/==?$/, "");
+            if (input.length % 4 === 1 || /[^+a-zA-Z0-9/]/.test(input)) {
                 throw new Error("Invalid character: the string to be decoded is not correctly encoded.");
             }
             const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             let output = "";
-            for (let index = 0; index < input.length; index += 4) {
-                const first = table.indexOf(input[index]);
-                const second = table.indexOf(input[index + 1]);
-                const third = input[index + 2] === "=" ? 0 : table.indexOf(input[index + 2]);
-                const fourth = input[index + 3] === "=" ? 0 : table.indexOf(input[index + 3]);
-                const value = (first << 18) | (second << 12) | (third << 6) | fourth;
-                output += String.fromCharCode((value >> 16) & 255);
-                if (input[index + 2] !== "=") output += String.fromCharCode((value >> 8) & 255);
-                if (input[index + 3] !== "=") output += String.fromCharCode(value & 255);
+            let buffer = 0;
+            let bits = 0;
+            for (const character of input) {
+                buffer = (buffer << 6) | table.indexOf(character);
+                bits += 6;
+                if (bits >= 8) {
+                    bits -= 8;
+                    output += String.fromCharCode((buffer >> bits) & 255);
+                }
             }
             return output;
         };
@@ -381,6 +390,59 @@ mod tests {
             assert_eq!(
                 actual,
                 r#"{"tags":["one","two"],"value":"tag=one&tag=two&space=a%20b&encoded=a%2Fb%3F","path":"a%2Fb%21","latin1":"\u0000ÿ","rejectsUnicode":true}"#
+            );
+        });
+    }
+
+    #[test]
+    fn decodes_unpadded_latin1_and_rejects_misplaced_padding() {
+        with_utilities(|ctx| {
+            let actual: String = ctx
+                .eval(
+                    r#"
+                JSON.stringify({
+                    one: atob("YQ"), two: atob("YWI"), padded: atob("YQ=="),
+                    spaces: atob(" Y W I=\n"),
+                    empty: atob(""), nativeSpaces: Array.from(utility.fromBase64(" YWI= ")),
+                    rejected: ["Y", "YQ=", "YQ===", "Y=Q="].every(value => {
+                        try { atob(value); return false; } catch (_) { return true; }
+                    })
+                });
+            "#,
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+                serde_json::json!({"one":"a","two":"ab","padded":"a","spaces":"ab","empty":"","nativeSpaces":[97,98],"rejected":true})
+            );
+        });
+    }
+
+    #[test]
+    fn query_helpers_preserve_duplicate_keys_and_handle_object_property_names() {
+        with_utilities(|ctx| {
+            let actual: String = ctx
+                .eval(
+                    r#"
+                const params = new URLSearchParams("k=a&k=b&constructor=value&__proto__=safe");
+                const copied = new URLSearchParams(params);
+                params.delete("constructor");
+                JSON.stringify({
+                    keys: Array.from(copied.keys()),
+                    values: copied.getAll("k"),
+                    constructor: copied.get("constructor"),
+                    proto: copied.get("__proto__"),
+                    independent: params.has("constructor") === false && copied.has("constructor"),
+                    copiedQuery: copied.toString()
+                });
+            "#,
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+                serde_json::json!({"keys":["k","k","constructor","__proto__"],"values":["a","b"],
+                    "constructor":"value","proto":"safe","independent":true,
+                    "copiedQuery":"k=a&k=b&constructor=value&__proto__=safe"})
             );
         });
     }
