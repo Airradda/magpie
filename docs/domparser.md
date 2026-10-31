@@ -6,7 +6,7 @@ accesses a file, or evaluates markup.
 
 The compatibility target is Grayjay Android revision
 [`1c3cb176a6748204da1499d35fbda57032afe742`](https://gitlab.futo.org/videostreaming/grayjay/-/blob/1c3cb176a6748204da1499d35fbda57032afe742/app/src/main/java/com/futo/platformplayer/engine/packages/PackageDOMParser.kt).
-That host uses jsoup and publishes the package as `domParser`. The pinned
+That host pins jsoup 1.21.2 in its [Android build](https://gitlab.futo.org/videostreaming/grayjay/-/blob/1c3cb176a6748204da1499d35fbda57032afe742/app/build.gradle#L199) and publishes the package as `domParser`. The pinned
 [`source.js`](https://gitlab.futo.org/videostreaming/grayjay/-/blob/1c3cb176a6748204da1499d35fbda57032afe742/app/src/main/assets/scripts/source.js)
 and the older [YouTube declaration](https://github.com/futo-org/grayjay-plugin-youtube/blob/c7fff1054fbce40e0bd795b351369127ec2f3e07/plugin.d.ts)
 provide the surrounding executable and plugin contract. The YouTube fixture
@@ -33,8 +33,9 @@ to Rust and called again after another QuickJS entry or garbage collection
 keeps working. Each lookup may create a new wrapper object, as the Android host
 does, so callers must not use wrapper reference equality as node identity.
 
-`dispose()` exists for package compatibility. It is a no-op because this
-implementation owns no V8 proxy or external DOM allocation.
+`textContent` extracts visible text with block separators and preserves preformatted whitespace. Script/style contents and comments are available through `data` instead. As in the Android host, `text` falls back to data when visible text is empty. Class lists remove duplicates, named lookups require the attribute to exist, and empty ID/class queries throw. These behaviors follow [jsoup 1.21.2](https://github.com/jhy/jsoup/blob/jsoup-1.21.2/src/main/java/org/jsoup/nodes/Element.java). Text traversal and node-tree conversion use iterative host traversal.
+
+`dispose()` exists for package compatibility and is a no-op. There is no V8 proxy to release. Parsed documents are released when their last native wrapper is collected; disposal does not immediately invalidate a referenced wrapper.
 
 ## Deliberate limits
 
@@ -45,5 +46,5 @@ Invalid selector diagnostics and edge-case CSS support can differ from jsoup,
 and HTML serialization and whitespace normalization can differ at its margins.
 The focused fixtures cover real plugin-shaped nested links, entities, malformed
 list markup, selector queries, absent results and attributes, traversal, and a
-retained node across host calls and garbage collection. They do not establish
+retained node across host calls and garbage collection, script data, preformatted/block text, empty/case-sensitive lookup inputs, and a 1500-level node-tree conversion. They do not establish
 full provider or browser compatibility.

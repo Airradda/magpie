@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use dom_query::{Document, Matcher, NodeId, NodeRef};
+use dom_query::{Document, Matcher, NodeData, NodeId, NodeRef};
 use rquickjs::{Array, Ctx, Error, Function, Object, Result, Value, object::Accessor};
 
 #[derive(Clone)]
@@ -42,11 +42,80 @@ impl DomNode {
     }
 
     fn text(&self) -> String {
-        normalized_text(self.reference().text().as_ref())
+        // jsoup's Element.text() separates block boundaries, preserves preformatted
+        // text, and excludes script/style data. Traverse iteratively on host input.
+        let mut text = String::new();
+        let mut pending = vec![(self.reference(), false)];
+        while let Some((node, closing)) = pending.pop() {
+            let name = node
+                .node_name()
+                .map(|name| name.to_string())
+                .unwrap_or_default();
+            if closing {
+                if is_block(&name)
+                    && node.next_sibling().is_some_and(|next| {
+                        next.is_text() || (next.is_element() && !is_block(&node_name(next)))
+                    })
+                {
+                    append_separator(&mut text);
+                }
+                continue;
+            }
+            if node.is_text() {
+                let preserve = node.ancestors_it(Some(6)).any(|parent| {
+                    matches!(
+                        node_name(parent).as_str(),
+                        "pre" | "plaintext" | "title" | "textarea"
+                    )
+                });
+                let value = node.text();
+                if preserve {
+                    text.push_str(value.as_ref());
+                } else {
+                    for character in value.chars() {
+                        if character.is_whitespace() {
+                            append_separator(&mut text);
+                        } else if !matches!(character, '\u{200b}' | '\u{00ad}') {
+                            text.push(character);
+                        }
+                    }
+                }
+                continue;
+            }
+            if node.is_element() {
+                if is_block(&name) || name == "br" {
+                    append_separator(&mut text);
+                }
+                // html5ever stores these raw data nodes as text; jsoup does not.
+                if matches!(name.as_str(), "script" | "style") {
+                    continue;
+                }
+                pending.push((node, true));
+            }
+            pending.extend(node.children_it(true).map(|child| (child, false)));
+        }
+        text.trim_matches(|character| character <= '\u{20}')
+            .to_owned()
     }
 
     fn data(&self) -> String {
-        self.reference().immediate_text().to_string()
+        let root = self.reference();
+        std::iter::once(root)
+            .chain(root.descendants_it())
+            .filter_map(|node| {
+                node.query(|inner| match &inner.data {
+                    NodeData::Comment { contents } => contents.to_string(),
+                    NodeData::Text { contents }
+                        if node.parent().is_some_and(|parent| {
+                            matches!(node_name(parent).as_str(), "script" | "style")
+                        }) =>
+                    {
+                        contents.to_string()
+                    }
+                    _ => String::new(),
+                })
+            })
+            .collect()
     }
 
     fn descendants_including_self(&self) -> Vec<Self> {
@@ -104,16 +173,17 @@ impl DomNode {
     }
 
     fn get_attribute(&self, key: &str) -> String {
-        self.reference()
-            .attr(key)
-            .map(|value| value.to_string())
+        self.attributes()
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value)
             .unwrap_or_default()
     }
 
     fn with_id(&self, id: &str) -> Option<Self> {
         self.descendants_including_self()
             .into_iter()
-            .find(|node| node.get_attribute("id") == id)
+            .find(|node| node.reference().has_attr("id") && node.get_attribute("id") == id)
     }
 
     fn with_class(&self, class_name: &str) -> Vec<Self> {
@@ -122,7 +192,7 @@ impl DomNode {
             .filter(|node| {
                 node.get_attribute("class")
                     .split_ascii_whitespace()
-                    .any(|class| class == class_name)
+                    .any(|class| class.eq_ignore_ascii_case(class_name))
             })
             .collect()
     }
@@ -137,13 +207,109 @@ impl DomNode {
     fn with_name(&self, name: &str) -> Vec<Self> {
         self.descendants_including_self()
             .into_iter()
-            .filter(|node| node.get_attribute("name") == name)
+            .filter(|node| {
+                node.reference().has_attr("name")
+                    && node.get_attribute("name").trim().eq_ignore_ascii_case(name)
+            })
             .collect()
     }
 }
 
-fn normalized_text(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+fn node_name(node: NodeRef<'_>) -> String {
+    node.node_name()
+        .map(|name| name.to_string())
+        .unwrap_or_default()
+}
+
+fn append_separator(text: &mut String) {
+    if !text.is_empty() && !text.ends_with(' ') {
+        text.push(' ');
+    }
+}
+
+// The HTML block inventory used by jsoup's text accumulator.
+fn is_block(name: &str) -> bool {
+    matches!(
+        name,
+        "html"
+            | "head"
+            | "body"
+            | "frameset"
+            | "script"
+            | "noscript"
+            | "style"
+            | "meta"
+            | "link"
+            | "title"
+            | "frame"
+            | "noframes"
+            | "section"
+            | "nav"
+            | "aside"
+            | "hgroup"
+            | "header"
+            | "footer"
+            | "p"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "ul"
+            | "ol"
+            | "pre"
+            | "div"
+            | "blockquote"
+            | "hr"
+            | "address"
+            | "figure"
+            | "figcaption"
+            | "form"
+            | "fieldset"
+            | "ins"
+            | "del"
+            | "dl"
+            | "dt"
+            | "dd"
+            | "li"
+            | "table"
+            | "caption"
+            | "thead"
+            | "tfoot"
+            | "tbody"
+            | "colgroup"
+            | "col"
+            | "tr"
+            | "th"
+            | "td"
+            | "video"
+            | "audio"
+            | "canvas"
+            | "details"
+            | "menu"
+            | "plaintext"
+            | "template"
+            | "article"
+            | "main"
+            | "svg"
+            | "math"
+            | "center"
+            | "dir"
+            | "applet"
+            | "marquee"
+            | "listing"
+    )
+}
+
+fn class_names(node: &DomNode) -> Vec<String> {
+    let mut classes = Vec::new();
+    for class in node.get_attribute("class").split_ascii_whitespace() {
+        if !classes.iter().any(|existing| existing == class) {
+            classes.push(class.to_owned());
+        }
+    }
+    classes
 }
 
 /// Install Grayjay's `domParser` global before a plugin script runs.
@@ -175,16 +341,21 @@ fn make_attributes<'js>(ctx: &Ctx<'js>, node: &DomNode) -> Result<Object<'js>> {
 }
 
 fn node_tree<'js>(ctx: &Ctx<'js>, node: DomNode) -> Result<Object<'js>> {
-    let tree = Object::new(ctx.clone())?;
-    let children = Array::new(ctx.clone())?;
-    for (index, child) in node.child_nodes().into_iter().enumerate() {
-        children.set(index, node_tree(ctx, child)?)?;
+    let root = Object::new(ctx.clone())?;
+    let mut pending = vec![(node, root.clone())];
+    while let Some((node, object)) = pending.pop() {
+        let children = Array::new(ctx.clone())?;
+        for (index, child) in node.child_nodes().into_iter().enumerate() {
+            let child_object = Object::new(ctx.clone())?;
+            children.set(index, child_object.clone())?;
+            pending.push((child, child_object));
+        }
+        object.set("children", children)?;
+        object.set("name", node.node_type())?;
+        object.set("value", node.text())?;
+        object.set("attributes", make_attributes(ctx, &node)?)?;
     }
-    tree.set("children", children)?;
-    tree.set("name", node.node_type())?;
-    tree.set("value", node.text())?;
-    tree.set("attributes", make_attributes(ctx, &node)?)?;
-    Ok(tree)
+    Ok(root)
 }
 
 fn optional_node_value<'js>(ctx: &Ctx<'js>, node: Option<DomNode>) -> Result<Value<'js>> {
@@ -237,16 +408,13 @@ fn make_node<'js>(ctx: &Ctx<'js>, node: DomNode) -> Result<Object<'js>> {
     object.set("outerHTML", node.reference().html().to_string())?;
     object.set("textContent", node.text())?;
     object.set("tagName", node.tag_name())?;
-    object.set("text", node.text())?;
+    object.set("text", {
+        let text = node.text();
+        if text.is_empty() { node.data() } else { text }
+    })?;
     object.set("data", node.data())?;
-    object.set(
-        "classList",
-        node.get_attribute("class")
-            .split_ascii_whitespace()
-            .map(str::to_owned)
-            .collect::<Vec<_>>(),
-    )?;
-    object.set("className", node.get_attribute("class"))?;
+    object.set("classList", class_names(&node))?;
+    object.set("className", node.get_attribute("class").trim())?;
 
     let get_attribute = node.clone();
     object.set(
@@ -259,6 +427,13 @@ fn make_node<'js>(ctx: &Ctx<'js>, node: DomNode) -> Result<Object<'js>> {
     object.set(
         "getElementById",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, id: String| {
+            if id.is_empty() {
+                return Err(Error::new_from_js_message(
+                    "empty ID",
+                    "DOMNode",
+                    "ID must not be empty",
+                ));
+            }
             optional_node_value(&ctx, get_by_id.with_id(&id))
         })?,
     )?;
@@ -266,6 +441,13 @@ fn make_node<'js>(ctx: &Ctx<'js>, node: DomNode) -> Result<Object<'js>> {
     object.set(
         "getElementsByClassName",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, class_name: String| {
+            if class_name.is_empty() {
+                return Err(Error::new_from_js_message(
+                    "empty class",
+                    "DOMNode",
+                    "class name must not be empty",
+                ));
+            }
             make_array(&ctx, get_by_class.with_class(&class_name))
         })?,
     )?;
@@ -412,6 +594,80 @@ mod tests {
                 }
             }),
         );
+    }
+
+    #[test]
+    fn keeps_script_data_separate_from_visible_text() {
+        let mut plugin = PluginRuntime::load("dom-data", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<section id="root">Hello<script type="application/json">{ "token": "a & b" }</script><style>.x { color: red; }</style><!--note--><span> world</span></section>');
+                const root = doc.getElementById('root');
+                const script = root.querySelector('script');
+                return { content: root.textContent, text: root.text, data: root.data,
+                    scriptContent: script.textContent, scriptText: script.text, scriptData: script.data,
+                    ordinaryData: root.querySelector('span').data,
+                    treeValue: root.toNodeTree().value };
+            };
+        "#, &json!({})).expect("load data fixture");
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "content": "Hello world", "text": "Hello world",
+                "data": "{ \"token\": \"a & b\" }.x { color: red; }note",
+                "scriptContent": "", "scriptText": "{ \"token\": \"a & b\" }",
+                "scriptData": "{ \"token\": \"a & b\" }", "ordinaryData": "", "treeValue": "Hello world"
+            })
+        );
+    }
+
+    #[test]
+    fn preserves_word_boundaries_preformatted_text_and_empty_attribute_queries() {
+        let mut plugin = PluginRuntime::load("dom-text", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<main><div>One</div>Two<br>Three<p>Four</p><span>Five</span><pre>  a  b\n c  </pre><i id="" name="" class="x x y">z</i></main>');
+                return { visible: doc.querySelector('main').textContent,
+                    pre: doc.querySelector('pre').textContent,
+                    emptyIdRejected: (() => { try { doc.getElementById(''); return false; } catch (_) { return true; } })(),
+                    emptyNames: doc.getElementsByName('').length,
+                    classes: doc.querySelector('i').classList,
+                    classCase: doc.getElementsByClassName('X').length,
+                    upperAttribute: doc.querySelector('i').getAttribute('CLASS'),
+                    invalidSelector: (() => { try { doc.querySelector('['); return false; } catch (_) { return true; } })() };
+            };
+        "#, &json!({})).expect("load text fixture");
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "visible": "One Two Three Four Five   a  b\n c  z",
+                "pre": "a  b\n c", "emptyIdRejected": true, "emptyNames": 1, "classes": ["x", "y"], "classCase": 1, "upperAttribute": "x x y", "invalidSelector": true
+            })
+        );
+    }
+
+    #[test]
+    fn converts_deep_trees_without_recursing_on_the_host_stack() {
+        let mut plugin = PluginRuntime::load("dom-depth", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<section>' + '<div>'.repeat(1500) + 'x' + '</div>'.repeat(1500) + '</section>');
+                let tree = doc.querySelector('section').toNodeTree();
+                let depth = 0;
+                while (tree) { depth++; tree = tree.children[0]; }
+                return depth;
+            };
+        "#, &json!({})).expect("load deep tree fixture");
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(plugin.value_to_json(&result).unwrap(), json!(1501));
     }
 
     #[test]
