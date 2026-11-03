@@ -40,4 +40,6 @@ The focused `src/runtime.rs` fixtures cover a mutable pager across garbage colle
 
 The runtime supports global scripts that populate `source`, config injection, synchronous lifecycle calls, synchronous source methods, native returned values, opaque persistent handles, and JavaScript error context with the operation and QuickJS stack when available.
 
-It does not yet provide Grayjay packages such as HTTP, DOM parsing, utilities, authentication, module/package loading, promise scheduling, cancellation, resource limits, or browser and UI callbacks. It also does not define the full plugin isolation policy. Those need their own host-package and browser-adapter work.
+`load_with_packages` installs explicitly supplied `PluginPackage` implementations before the provider script runs. `load_with_handle_policy_and_packages` combines those packages with a custom handle policy. The optional [Http package](http-package.md) uses that hook to install synchronous networking with host-supplied URL permissions and credentials. Ordinary `load` grants no network package.
+
+DOM parsing, utilities, browser authentication capture, module/package loading, promise scheduling, JavaScript cancellation and resource budgets, and browser/UI callbacks require separate integrations. HTTP request limits and persistent-handle expiry do not define the full plugin isolation policy.

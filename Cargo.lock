@@ -4146,9 +4146,12 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "directories",
+ "encoding_rs",
+ "futures-util",
  "gpui-ce",
  "gpui-video-player",
  "gpui_ce_platform",
+ "mime",
  "rquickjs",
  "rsa",
  "rusqlite",
@@ -4261,6 +4264,12 @@ dependencies = [
  "objc",
  "paste",
 ]
+
+[[package]]
+name = "mime"
+version = "0.3.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
 name = "minimal-lexical"

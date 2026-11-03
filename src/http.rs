@@ -2,8 +2,8 @@
 //!
 //! The package runs `wreq` on a private worker thread. QuickJS keeps the
 //! synchronous API used by Grayjay plugins, while callers already running in
-//! Tokio do not nest a runtime. Every package instance owns its permission,
-//! credential, cookie, and custom-client state.
+//! Tokio do not nest a runtime. Every installed runtime has separate credential,
+//! cookie and custom-client state, even when a host reuses the package settings.
 
 use std::{
     collections::BTreeMap,
@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::StreamExt;
 use rquickjs::{Ctx, Exception, Function};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
@@ -38,6 +39,10 @@ pub struct HttpOptions {
     pub max_redirects: usize,
     /// Timeout applied to each individual redirect hop.
     pub request_timeout: Duration,
+    /// Maximum decoded response bytes accepted per redirect hop.
+    pub max_response_bytes: usize,
+    /// Permit non-allowlisted response headers only without host authentication.
+    pub allow_all_response_headers: bool,
 }
 
 impl HttpOptions {
@@ -48,6 +53,8 @@ impl HttpOptions {
             authentication: HttpAuthentication::default(),
             max_redirects: 10,
             request_timeout: Duration::from_secs(30),
+            max_response_bytes: 16 * 1024 * 1024,
+            allow_all_response_headers: false,
         }
     }
 }
@@ -67,21 +74,27 @@ pub struct HttpAuthentication {
 /// transport and never chooses a browser impersonation profile.
 #[derive(Clone)]
 pub struct HttpPackage {
-    bridge: Arc<HttpBridge>,
+    options: HttpOptions,
 }
 
 impl HttpPackage {
-    /// Create an isolated package instance for one plugin.
+    /// Validate package settings. Each runtime installation starts a private worker.
     pub fn new(options: HttpOptions) -> Result<Self, HttpError> {
-        Ok(Self {
-            bridge: Arc::new(HttpBridge::start(options)?),
-        })
+        if options.request_timeout.is_zero() || options.max_response_bytes == 0 {
+            return Err(HttpError::InvalidOptions(
+                "HTTP timeout and response limit must be nonzero".to_owned(),
+            ));
+        }
+        Ok(Self { options })
     }
 }
 
 impl PluginPackage for HttpPackage {
     fn install<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
-        let bridge = Arc::clone(&self.bridge);
+        let bridge = Arc::new(
+            HttpBridge::start(self.options.clone())
+                .map_err(|error| Exception::throw_message(ctx, &error.to_string()))?,
+        );
         let call = Function::new(ctx.clone(), move |ctx: Ctx<'_>, input: String| {
             bridge
                 .call(&input)
@@ -95,6 +108,8 @@ impl PluginPackage for HttpPackage {
 /// Native failures reported to plugin JavaScript as `Error` messages.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
+    #[error("invalid HTTP settings: {0}")]
+    InvalidOptions(String),
     #[error("could not start the HTTP worker: {0}")]
     WorkerStart(String),
 }
@@ -153,7 +168,11 @@ fn worker_main(
             return;
         }
     };
-    let client = match Client::builder().no_proxy().build() {
+    let client = match Client::builder()
+        .no_proxy()
+        .redirect(wreq::redirect::Policy::none())
+        .build()
+    {
         Ok(client) => client,
         Err(error) => {
             let _ = ready.send(Err(error.to_string()));
@@ -175,11 +194,96 @@ struct HttpWorker {
     next_client_id: u64,
 }
 
+/// Group native jars by canonical cookie domain so snapshots can be cloned
+/// without losing host-only scope or restarting Max-Age deadlines.
+#[derive(Default)]
+struct CookieJars(BTreeMap<String, wreq::cookie::Jar>);
+
+impl Clone for CookieJars {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        for (domain, jar) in &self.0 {
+            let snapshot = wreq::cookie::Jar::default();
+            let origin = format!("https://{domain}/");
+            for cookie in jar.get_all() {
+                snapshot.add(cookie, origin.as_str());
+            }
+            if !snapshot.is_empty() {
+                copy.0.insert(domain.clone(), snapshot);
+            }
+        }
+        copy
+    }
+}
+
+impl CookieJars {
+    fn authenticated(options: &HttpOptions) -> Self {
+        let mut jars = Self::default();
+        for (domain, cookies) in &options.authentication.cookies {
+            let host = domain.trim_start_matches('.');
+            let Ok(origin) = Url::parse(&format!("https://{host}/")) else {
+                continue;
+            };
+            for (name, value) in cookies {
+                let header = if domain.starts_with('.') {
+                    format!("{name}={value}; Domain={host}; Path=/")
+                } else {
+                    format!("{name}={value}; Path=/")
+                };
+                jars.add(&header, &origin, true);
+            }
+        }
+        jars
+    }
+
+    fn add(&mut self, header: &str, origin: &Url, allow_new: bool) {
+        use wreq::cookie::IntoCookie;
+        let Some(cookie) = header.into_cookie() else {
+            return;
+        };
+        let Some(origin_host) = origin.host_str() else {
+            return;
+        };
+        let domain = cookie
+            .domain()
+            .unwrap_or(origin_host)
+            .trim_start_matches('.')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let jar = self.0.entry(domain.clone()).or_default();
+        if allow_new || jar.get_all().any(|old| old.name() == cookie.name()) {
+            // The native jar enforces Domain, host-only, Path, Secure and expiry.
+            jar.add(cookie, origin.as_str());
+        }
+        if jar.is_empty() {
+            self.0.remove(&domain);
+        }
+    }
+
+    fn header(&self, url: &Url) -> String {
+        let mut cookies: Vec<_> = self
+            .0
+            .values()
+            .flat_map(|jar| jar.matches(url.as_str()))
+            .collect();
+        cookies.sort_by_key(|cookie| std::cmp::Reverse(cookie.path().unwrap_or("/").len()));
+        cookies
+            .into_iter()
+            .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 #[derive(Clone)]
 struct ClientState {
     use_auth: bool,
     default_headers: BTreeMap<String, String>,
-    cookies: BTreeMap<String, BTreeMap<String, String>>,
+    cookies: CookieJars,
     apply_cookies: bool,
     update_cookies: bool,
     allow_new_cookies: bool,
@@ -192,9 +296,9 @@ impl ClientState {
             use_auth,
             default_headers: BTreeMap::new(),
             cookies: if use_auth {
-                options.authentication.cookies.clone()
+                CookieJars::authenticated(options)
             } else {
-                BTreeMap::new()
+                CookieJars::default()
             },
             apply_cookies: true,
             update_cookies: true,
@@ -233,11 +337,15 @@ impl HttpWorker {
                 bytes,
             } => self.request(runtime, client_id, &method, &url, headers, body, bytes),
             BridgeCommand::NewClient { use_auth } => {
-                let source = self
-                    .clients
-                    .get(&if use_auth { 1 } else { 0 })
-                    .cloned()
-                    .ok_or_else(|| "default HTTP client is unavailable".to_owned())?;
+                let mut source = ClientState::new(use_auth, &self.options);
+                if use_auth {
+                    source.cookies = self
+                        .clients
+                        .get(&1)
+                        .ok_or_else(|| "default HTTP client is unavailable".to_owned())?
+                        .cookies
+                        .clone();
+                }
                 let client_id = self.next_client_id;
                 self.next_client_id = self
                     .next_client_id
@@ -278,9 +386,9 @@ impl HttpWorker {
             BridgeCommand::ResetAuthCookies { client_id } => {
                 let use_auth = self.client_mut(client_id)?.use_auth;
                 self.client_mut(client_id)?.cookies = if use_auth {
-                    self.options.authentication.cookies.clone()
+                    CookieJars::authenticated(&self.options)
                 } else {
-                    BTreeMap::new()
+                    CookieJars::default()
                 };
                 Ok(JsonValue::Null)
             }
@@ -327,7 +435,11 @@ impl HttpWorker {
         for redirect in 0..=self.options.max_redirects {
             let mut headers = carry_headers.clone();
             self.apply_host_credentials(&state, &current_url, &mut headers);
-            let timeout = state.timeout.unwrap_or(self.options.request_timeout);
+            let timeout = state
+                .timeout
+                .filter(|timeout| !timeout.is_zero())
+                .map(|timeout| timeout.min(self.options.request_timeout))
+                .unwrap_or(self.options.request_timeout);
             let mut builder = self
                 .client
                 .request(current_method.clone(), current_url.as_str())
@@ -337,6 +449,9 @@ impl HttpWorker {
             }
             if let Some(body) = &current_body {
                 builder = builder.body(body.clone());
+            }
+            if headers.keys().any(|name| name.eq_ignore_ascii_case("host")) {
+                return Err("HTTP Host header overrides are not supported".to_owned());
             }
             let response = runtime
                 .block_on(builder.send())
@@ -349,9 +464,19 @@ impl HttpWorker {
                 .get("location")
                 .and_then(|value| value.to_str().ok())
                 .map(ToOwned::to_owned);
-            let body_bytes = runtime
-                .block_on(response.bytes())
-                .map_err(|error| format!("could not read HTTP response body: {error}"))?;
+            let mut stream = response.bytes_stream();
+            let body_bytes = runtime.block_on(async {
+                let mut body = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk
+                        .map_err(|error| format!("could not read HTTP response body: {error}"))?;
+                    if chunk.len() > self.options.max_response_bytes.saturating_sub(body.len()) {
+                        return Err("HTTP response exceeded the host byte limit".to_owned());
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok::<_, String>(body)
+            })?;
             self.update_cookies(&mut state, &current_url, &response_headers);
 
             if is_redirect(status.as_u16()) {
@@ -364,14 +489,12 @@ impl HttpWorker {
                         self.options.max_redirects
                     ));
                 }
-                let next_url = current_url.join(&location).map_err(|error| {
-                    format!("invalid redirect destination {location:?}: {error}")
-                })?;
-                ensure_allowed(&next_url, &self.options.allow_urls)?;
+                let next_url =
+                    redirect_destination(&current_url, &location, &self.options.allow_urls)?;
                 if !same_origin(&current_url, &next_url) {
                     remove_sensitive_headers(&mut carry_headers);
                 }
-                if status.as_u16() == 303
+                if (status.as_u16() == 303 && current_method != Method::HEAD)
                     || ((status.as_u16() == 301 || status.as_u16() == 302)
                         && current_method != Method::GET
                         && current_method != Method::HEAD)
@@ -385,6 +508,31 @@ impl HttpWorker {
                 continue;
             }
 
+            let has_host_auth = state.use_auth
+                && (!self.options.authentication.headers.is_empty()
+                    || !self.options.authentication.cookies.is_empty());
+            let visible_headers = if has_host_auth || !self.options.allow_all_response_headers {
+                response_headers
+                    .iter()
+                    .filter(|(name, _)| {
+                        matches!(
+                            name.as_str(),
+                            "content-type"
+                                | "date"
+                                | "content-length"
+                                | "last-modified"
+                                | "etag"
+                                | "cache-control"
+                                | "content-encoding"
+                                | "content-disposition"
+                                | "connection"
+                        )
+                    })
+                    .map(|(name, values)| (name.clone(), values.clone()))
+                    .collect()
+            } else {
+                response_headers.clone()
+            };
             self.clients.insert(client_id, state);
             return Ok(json!({
                 "url": response_url,
@@ -392,9 +540,9 @@ impl HttpWorker {
                 "body": if bytes {
                     JsonValue::Array(body_bytes.iter().copied().map(JsonValue::from).collect())
                 } else {
-                    JsonValue::String(String::from_utf8_lossy(&body_bytes).into_owned())
+                    JsonValue::String(decode_text(&body_bytes, &response_headers))
                 },
-                "headers": response_headers,
+                "headers": visible_headers,
                 "isOk": status.is_success(),
             }));
         }
@@ -418,18 +566,8 @@ impl HttpWorker {
             }
         }
         if state.apply_cookies {
-            let mut cookies = BTreeMap::new();
-            for (domain, values) in &state.cookies {
-                if domain_matches(host, domain) {
-                    cookies.extend(values.clone());
-                }
-            }
-            if !cookies.is_empty() {
-                let generated = cookies
-                    .into_iter()
-                    .map(|(name, value)| format!("{name}={value}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
+            let generated = state.cookies.header(url);
+            if !generated.is_empty() {
                 let existing = header_value(headers, "cookie");
                 set_header(
                     headers,
@@ -449,19 +587,9 @@ impl HttpWorker {
         url: &Url,
         headers: &BTreeMap<String, Vec<String>>,
     ) {
-        if !state.update_cookies {
-            return;
-        }
-        let Some(origin_host) = url.host_str() else {
-            return;
-        };
-        for value in headers.get("set-cookie").into_iter().flatten() {
-            let Some((name, value, domain)) = parse_set_cookie(value, origin_host) else {
-                continue;
-            };
-            let cookies = state.cookies.entry(domain).or_default();
-            if state.allow_new_cookies || cookies.contains_key(&name) {
-                cookies.insert(name, value);
+        if state.update_cookies {
+            for value in headers.get("set-cookie").into_iter().flatten() {
+                state.cookies.add(value, url, state.allow_new_cookies);
             }
         }
     }
@@ -564,6 +692,17 @@ fn domain_matches(host: &str, configured_domain: &str) -> bool {
     }
 }
 
+fn redirect_destination(current: &Url, location: &str, allowed: &[String]) -> Result<Url, String> {
+    let next = current
+        .join(location)
+        .map_err(|error| format!("invalid redirect destination: {error}"))?;
+    ensure_allowed(&next, allowed)?;
+    if current.scheme() == "https" && next.scheme() == "http" {
+        return Err("HTTPS redirects may not downgrade to HTTP".to_owned());
+    }
+    Ok(next)
+}
+
 fn same_origin(left: &Url, right: &Url) -> bool {
     left.scheme() == right.scheme()
         && left.host_str().map(str::to_ascii_lowercase)
@@ -586,27 +725,20 @@ fn collect_headers(headers: &wreq::header::HeaderMap) -> BTreeMap<String, Vec<St
     result
 }
 
-fn parse_set_cookie(value: &str, origin_host: &str) -> Option<(String, String, String)> {
-    let mut parts = value.split(';');
-    let (name, cookie_value) = parts.next()?.split_once('=')?;
-    let name = name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let domain = parts
-        .filter_map(|part| part.trim().split_once('='))
-        .find_map(|(key, value)| key.eq_ignore_ascii_case("domain").then(|| value.trim()))
-        .unwrap_or(origin_host)
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
-    if domain.is_empty() {
-        return None;
-    }
-    Some((
-        name.to_owned(),
-        cookie_value.trim().to_owned(),
-        format!(".{domain}"),
-    ))
+fn decode_text(bytes: &[u8], headers: &BTreeMap<String, Vec<String>>) -> String {
+    let charset = headers
+        .get("content-type")
+        .and_then(|values| values.first())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .and_then(|mime| {
+            mime.get_param("charset")
+                .map(|charset| charset.as_str().to_owned())
+        });
+    let encoding = charset
+        .as_deref()
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0.into_owned()
 }
 
 fn set_header(headers: &mut BTreeMap<String, String>, name: String, value: String) {
@@ -632,7 +764,9 @@ fn remove_sensitive_headers(headers: &mut BTreeMap<String, String>) {
 
 const HTTP_SHIM: &str = r#"
 (() => {
-    const invoke = command => JSON.parse(__magpieHttpCall(JSON.stringify(command)));
+    const nativeCall = globalThis.__magpieHttpCall;
+    delete globalThis.__magpieHttpCall;
+    const invoke = command => JSON.parse(nativeCall(JSON.stringify(command)));
     const response = (raw, bytes) => {
         if (bytes) {
             raw.body = Uint8Array.from(raw.body);
@@ -649,6 +783,7 @@ const HTTP_SHIM: &str = r#"
         throw new TypeError("HTTP request body must be a string, Uint8Array, or byte array");
     };
     const customClient = clientId => ({
+        clientId: String(clientId),
         request(method, url, headers = {}, useBytes = false) {
             return request(clientId, method, url, headers, null, useBytes);
         },
@@ -717,6 +852,7 @@ mod tests {
         io::{Read, Write},
         net::{TcpListener, TcpStream},
         thread,
+        time::Duration,
     };
 
     use serde_json::json;
@@ -734,10 +870,29 @@ mod tests {
     fn fixture_server(requests: usize) -> (String, thread::JoinHandle<Vec<SeenRequest>>) {
         let listener = TcpListener::bind("0.0.0.0:0").expect("bind HTTP fixture");
         let port = listener.local_addr().expect("fixture address").port();
+        listener.set_nonblocking(true).unwrap();
         let handle = thread::spawn(move || {
             let mut seen = Vec::new();
             for _ in 0..requests {
-                let (mut stream, _) = listener.accept().expect("fixture request");
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let (mut stream, _) = loop {
+                    match listener.accept() {
+                        Ok(value) => break value,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && std::time::Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(error) => panic!("fixture accept failed or timed out: {error}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 let request = read_request(&mut stream);
                 let header_end = request
                     .windows(4)
@@ -752,13 +907,16 @@ mod tests {
                     .to_owned();
                 let headers = request_headers.to_ascii_lowercase();
                 let response = match target.as_str() {
-                    "/text" => b"HTTP/1.1 200 OK\r\nX-Result: text\r\nSet-Cookie: session=updated; Domain=127.0.0.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+                    "/text" => b"HTTP/1.1 200 OK\r\nX-Result: text\r\nX-Result: second\r\nSet-Cookie: session=updated; Domain=127.0.0.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+                    "/latin1" => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=windows-1252\r\nContent-Length: 4\r\nConnection: close\r\n\r\ncaf\xe9".to_vec(),
+                    "/missing" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno".to_vec(),
                     "/binary" => b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\x00\x7f\xff".to_vec(),
+                    "/redirect-denied" => b"HTTP/1.1 302 Found\r\nLocation: http://example.invalid/never\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     "/redirect-auth" => b"HTTP/1.1 302 Found\r\nLocation: /auth-check\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     "/redirect-cross-origin" => format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2:{port}/cross-origin-check\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
                     _ => b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec(),
                 };
-                stream.write_all(&response).expect("fixture response");
+                let _ = stream.write_all(&response);
                 seen.push(SeenRequest {
                     target,
                     headers,
@@ -783,8 +941,8 @@ mod tests {
                 let headers = String::from_utf8_lossy(&bytes[..header_end]);
                 let content_length = headers
                     .lines()
-                    .find_map(|line| line.split_once(':'))
-                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
                     .and_then(|(_, value)| value.trim().parse::<usize>().ok())
                     .unwrap_or(0);
                 if bytes.len() >= header_end + 4 + content_length {
@@ -818,7 +976,7 @@ mod tests {
         source.exercise = function (base) {
             const text = http.GET(base + "/text", { "X-Plugin": "fixture" }, true);
             const binary = http.GET(base + "/binary", {}, false, true);
-            const license = http.POST(base + "/license", new Uint8Array([1, 2, 3]), {}, false, true);
+            const license = http.POST(base + "/license", new Uint8Array([9, 1, 2, 3, 9]).subarray(1, 4), {}, false, true);
             const redirected = http.GET(base + "/redirect-auth", {}, true);
             const privateClient = http.newClient(true);
             privateClient.setDefaultHeaders({ "X-Client": "separate" });
@@ -832,10 +990,13 @@ mod tests {
             };
         };
         source.crossOrigin = function (base) {
-            return http.GET(base + "/redirect-cross-origin", {}, true);
+            return http.GET(base + "/redirect-cross-origin", {Authorization: "Bearer caller", Cookie: "caller=secret", "Proxy-Authorization": "Basic caller"}, false);
         };
         source.one = function (base) {
             return http.GET(base + "/text", {}, true).code;
+        };
+        source.deniedRedirect = function (base) {
+            try { http.GET(base + "/redirect-denied"); } catch (error) { return error.message; }
         };
         source.disallowed = function () {
             try {
@@ -866,7 +1027,9 @@ mod tests {
         let result = runtime.value_to_json(&result).expect("read result");
         assert_eq!(result["text"]["body"], "hello");
         assert_eq!(result["text"]["code"], 200);
-        assert_eq!(result["text"]["headers"]["x-result"][0], "text");
+        assert_eq!(result["text"]["headers"]["content-length"][0], "5");
+        assert!(result["text"]["headers"].get("set-cookie").is_none());
+        assert!(result["text"]["headers"].get("x-result").is_none());
         assert_eq!(result["binary"], json!([0, 127, 255]));
         assert_eq!(result["license"], json!([111, 107]));
         assert_eq!(
@@ -929,6 +1092,280 @@ mod tests {
         assert_eq!(seen[1].target, "/cross-origin-check");
         assert!(!seen[1].headers.contains("authorization:"));
         assert!(!seen[1].headers.contains("cookie:"));
+        assert!(!seen[1].headers.contains("proxy-authorization:"));
+    }
+
+    fn cookie_headers(worker: &super::HttpWorker, state: &super::ClientState, url: &str) -> String {
+        let mut headers = std::collections::BTreeMap::new();
+        worker.apply_host_credentials(state, &url::Url::parse(url).unwrap(), &mut headers);
+        super::header_value(&headers, "cookie").unwrap_or_default()
+    }
+
+    #[test]
+    fn cookies_obey_host_domain_path_secure_and_expiry_scope() {
+        let options = HttpOptions::new(["example.test", ".example.test", "other.test"]);
+        let client = wreq::Client::builder().no_proxy().build().unwrap();
+        let worker = super::HttpWorker::new(options.clone(), client);
+        let mut state = super::ClientState::new(false, &options);
+        worker.update_cookies(
+            &mut state,
+            &url::Url::parse("https://example.test/private/login").unwrap(),
+            &[(
+                "set-cookie".to_owned(),
+                vec![
+                    "session=secret; Secure; Path=/private".to_owned(),
+                    "hostOnly=1; Path=/".to_owned(),
+                    "foreign=poison; Domain=other.test; Path=/".to_owned(),
+                    "deleted=old; Max-Age=0; Path=/".to_owned(),
+                ],
+            )]
+            .into(),
+        );
+        let secure = cookie_headers(&worker, &state, "https://example.test/private/page");
+        assert!(secure.contains("session=secret"));
+        assert!(secure.contains("hostOnly=1"));
+        assert!(!secure.contains("deleted="));
+        assert!(
+            !cookie_headers(&worker, &state, "http://example.test/private/page")
+                .contains("session=")
+        );
+        assert!(
+            !cookie_headers(&worker, &state, "https://example.test/outside").contains("session=")
+        );
+        assert!(
+            !cookie_headers(&worker, &state, "https://sub.example.test/").contains("hostOnly=")
+        );
+        assert!(!cookie_headers(&worker, &state, "https://other.test/").contains("foreign="));
+    }
+
+    #[test]
+    fn reusing_a_package_configuration_does_not_share_cookies_between_runtimes() {
+        let (base, server) = fixture_server(2);
+        let package = HttpPackage::new(HttpOptions::new(["127.0.0.1"])).unwrap();
+        for id in ["first", "second"] {
+            let mut plugin =
+                PluginRuntime::load_with_packages(id, SCRIPT, &json!({}), &[&package]).unwrap();
+            plugin.enable().unwrap();
+            let base = plugin.value_from_json(&json!(base)).unwrap();
+            drop(plugin.call_source("one", &[base]).unwrap());
+        }
+        let seen = server.join().unwrap();
+        assert!(!seen[0].headers.contains("cookie:"));
+        assert!(!seen[1].headers.contains("cookie:"));
+    }
+
+    #[test]
+    fn a_denied_redirect_is_rejected_before_contacting_the_destination() {
+        let (base, server) = fixture_server(1);
+        let package = package();
+        let mut runtime = load(&package);
+        runtime.enable().unwrap();
+        let base = runtime.value_from_json(&json!(base)).unwrap();
+        let result = runtime.call_source("deniedRedirect", &[base]).unwrap();
+        let message = runtime.value_to_json(&result).unwrap();
+        assert!(
+            message
+                .as_str()
+                .unwrap()
+                .contains("not permitted by allowUrls")
+        );
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn enforces_response_limits_and_decodes_declared_charsets() {
+        let (base, server) = fixture_server(3);
+        let mut options = HttpOptions::new(["127.0.0.1"]);
+        options.max_response_bytes = 4;
+        let package = HttpPackage::new(options).unwrap();
+        let mut plugin = PluginRuntime::load_with_packages(
+            "bounded-http",
+            r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.run = function (base) {
+                let limit;
+                try { http.GET(base + "/text"); } catch (error) { limit = error.message; }
+                const latin1 = http.GET(base + "/latin1").body;
+                const missing = http.GET(base + "/missing");
+                return {limit, latin1, missing};
+            };
+        "#,
+            &json!({}),
+            &[&package],
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let base = plugin.value_from_json(&json!(base)).unwrap();
+        let result = plugin.call_source("run", &[base]).unwrap();
+        let result = plugin.value_to_json(&result).unwrap();
+        assert!(
+            result["limit"]
+                .as_str()
+                .unwrap()
+                .contains("host byte limit")
+        );
+        assert_eq!(result["latin1"], "café");
+        assert_eq!(result["missing"]["code"], 404);
+        assert_eq!(result["missing"]["isOk"], false);
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn cloned_client_cookies_keep_scope_and_cookie_policy_flags() {
+        let options = HttpOptions::new(["example.test"]);
+        let worker = super::HttpWorker::new(options.clone(), wreq::Client::new());
+        let mut state = super::ClientState::new(false, &options);
+        let origin = url::Url::parse("https://example.test/private/login").unwrap();
+        worker.update_cookies(
+            &mut state,
+            &origin,
+            &[(
+                "set-cookie".into(),
+                vec!["kept=old; Secure; Path=/private; Max-Age=300".into()],
+            )]
+            .into(),
+        );
+        state.allow_new_cookies = false;
+        worker.update_cookies(
+            &mut state,
+            &origin,
+            &[(
+                "set-cookie".into(),
+                vec![
+                    "kept=new; Secure; Path=/private".into(),
+                    "ignored=1; Path=/".into(),
+                ],
+            )]
+            .into(),
+        );
+        let mut cloned = state.clone();
+        assert_eq!(
+            cookie_headers(&worker, &cloned, "https://example.test/private/p"),
+            "kept=new"
+        );
+        assert_eq!(
+            cookie_headers(&worker, &cloned, "http://example.test/private/p"),
+            ""
+        );
+        assert_eq!(
+            cookie_headers(&worker, &cloned, "https://sub.example.test/private/p"),
+            ""
+        );
+        cloned.apply_cookies = false;
+        assert_eq!(
+            cookie_headers(&worker, &cloned, "https://example.test/private/p"),
+            ""
+        );
+        assert_eq!(
+            cookie_headers(&worker, &state, "https://example.test/private/p"),
+            "kept=new"
+        );
+        state.update_cookies = false;
+        worker.update_cookies(
+            &mut state,
+            &origin,
+            &[("set-cookie".into(), vec!["kept=bad; Path=/private".into()])].into(),
+        );
+        assert_eq!(
+            cookie_headers(&worker, &state, "https://example.test/private/p"),
+            "kept=new"
+        );
+    }
+
+    #[test]
+    fn url_and_redirect_policy_rejects_authority_bypasses_and_downgrades() {
+        let allowed = vec![".example.test".to_owned()];
+        let source = url::Url::parse("https://example.test/start").unwrap();
+        assert!(super::parse_allowed_url("https://sub.example.test/path", &allowed).is_ok());
+        assert!(super::parse_allowed_url("https://example.test.evil/path", &allowed).is_err());
+        assert!(super::parse_allowed_url("file:///tmp/example.test", &allowed).is_err());
+        assert!(super::parse_allowed_url("https://example.test", &[]).is_err());
+        assert!(super::redirect_destination(&source, "//other.test/", &allowed).is_err());
+        assert!(
+            super::redirect_destination(&source, "http://example.test/path", &allowed)
+                .unwrap_err()
+                .contains("downgrade")
+        );
+        assert_eq!(
+            super::redirect_destination(&source, "/next", &allowed)
+                .unwrap()
+                .as_str(),
+            "https://example.test/next"
+        );
+    }
+
+    #[test]
+    fn host_header_overrides_fail_before_any_connection() {
+        let package = HttpPackage::new(HttpOptions::new(["example.invalid"])).unwrap();
+        let mut plugin = PluginRuntime::load_with_packages(
+            "host-override",
+            r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.run = function () {
+                try { http.GET("https://example.invalid/", {Host: "other.test"}); }
+                catch (error) { return error.message; }
+            };
+        "#,
+            &json!({}),
+            &[&package],
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("run", &[]).unwrap();
+        assert!(
+            plugin
+                .value_to_json(&result)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("Host header overrides")
+        );
+    }
+
+    #[test]
+    fn response_header_access_is_restricted_for_authenticated_requests() {
+        let (base, server) = fixture_server(2);
+        let mut options = HttpOptions::new(["127.0.0.1"]);
+        options.allow_all_response_headers = true;
+        options.authentication.cookies.insert(
+            "127.0.0.1".into(),
+            [("auth".into(), "private".into())].into(),
+        );
+        let package = HttpPackage::new(options).unwrap();
+        let mut plugin = PluginRuntime::load_with_packages(
+            "headers",
+            r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.run = function (base) {
+                const authenticated = http.GET(base + "/text", {}, true);
+                const publicResponse = http.GET(base + "/text", {}, false);
+                return {
+                    authHasCookie: "set-cookie" in authenticated.headers,
+                    authHasCustom: "x-result" in authenticated.headers,
+                    length: authenticated.headers["content-length"],
+                    publicCustom: publicResponse.headers["x-result"]
+                };
+            };
+        "#,
+            &json!({}),
+            &[&package],
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let base = plugin.value_from_json(&json!(base)).unwrap();
+        let result = plugin.call_source("run", &[base]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "authHasCookie": false, "authHasCustom": false,
+                "length": ["5"], "publicCustom": ["text", "second"]
+            })
+        );
+        assert_eq!(server.join().unwrap().len(), 2);
     }
 
     #[tokio::test(flavor = "current_thread")]
