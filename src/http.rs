@@ -1155,6 +1155,63 @@ mod tests {
     }
 
     #[test]
+    fn grayjay_cookie_clone_and_clear_semantics_match_upstream() {
+        let (base, server) = fixture_server(7);
+        let package = package();
+        let mut plugin = PluginRuntime::load_with_packages(
+            "cookie-compat",
+            r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.run = function (base) {
+                http.GET(base + "/text", {}, false);
+                const publicClient = http.newClient(false);
+                publicClient.GET(base + "/public-clone");
+                const defaultPublic = http.getDefaultClient(false);
+                defaultPublic.GET(base + "/public-default");
+                defaultPublic.clearOtherCookies();
+                defaultPublic.GET(base + "/public-cleared");
+                const auth = http.getDefaultClient(true);
+                auth.GET(base + "/text");
+                auth.clearOtherCookies();
+                auth.GET(base + "/auth-cleared-other");
+                auth.resetAuthCookies();
+                auth.GET(base + "/auth-reset");
+            };
+        "#,
+            &json!({}),
+            &[&package],
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let base = plugin.value_from_json(&json!(base)).unwrap();
+        drop(plugin.call_source("run", &[base]).unwrap());
+        let seen = server.join().unwrap();
+        assert!(
+            !seen[1].headers.contains("cookie:"),
+            "new public clients do not copy other cookies"
+        );
+        assert!(
+            seen[2].headers.contains("session=updated"),
+            "the default public client keeps its own cookies"
+        );
+        assert!(
+            !seen[3].headers.contains("cookie:"),
+            "clearOtherCookies clears public cookies"
+        );
+        assert!(seen[5].headers.contains("auth=host-cookie"));
+        assert!(
+            seen[5].headers.contains("session=updated"),
+            "authenticated response cookies belong to the current jar"
+        );
+        assert!(seen[6].headers.contains("auth=host-cookie"));
+        assert!(
+            !seen[6].headers.contains("session=updated"),
+            "resetAuthCookies restores host credentials"
+        );
+    }
+
+    #[test]
     fn a_denied_redirect_is_rejected_before_contacting_the_destination() {
         let (base, server) = fixture_server(1);
         let package = package();
