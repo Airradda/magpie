@@ -87,7 +87,7 @@ impl DomNode {
                     append_separator(&mut text);
                 }
                 // html5ever stores these raw data nodes as text; jsoup does not.
-                if is_raw_data(&name) {
+                if is_raw_data(node) {
                     continue;
                 }
                 pending.push((node, true));
@@ -105,11 +105,7 @@ impl DomNode {
             .filter_map(|node| {
                 node.query(|inner| match &inner.data {
                     NodeData::Comment { contents } => contents.to_string(),
-                    NodeData::Text { contents }
-                        if node
-                            .parent()
-                            .is_some_and(|parent| is_raw_data(&node_name(parent))) =>
-                    {
+                    NodeData::Text { contents } if node.parent().is_some_and(is_raw_data) => {
                         contents.to_string()
                     }
                     _ => String::new(),
@@ -227,12 +223,23 @@ fn append_separator(text: &mut String) {
     }
 }
 
-// These elements contain DataNodes in jsoup's HTML parser.
-fn is_raw_data(name: &str) -> bool {
-    matches!(
-        name,
-        "script" | "style" | "iframe" | "noembed" | "noframes" | "xmp"
-    )
+// jsoup assigns data semantics by both HTML/SVG namespace and tag name.
+fn is_raw_data(node: NodeRef<'_>) -> bool {
+    node.query(|inner| match &inner.data {
+        NodeData::Element(element) => {
+            let name = element.name.local.as_ref();
+            match element.name.ns.as_ref() {
+                "http://www.w3.org/1999/xhtml" => matches!(
+                    name,
+                    "script" | "style" | "iframe" | "noembed" | "noframes" | "xmp"
+                ),
+                "http://www.w3.org/2000/svg" => name == "script",
+                _ => false,
+            }
+        }
+        _ => false,
+    })
+    .unwrap_or(false)
 }
 
 // The HTML block inventory used by jsoup's text accumulator.
@@ -413,15 +420,40 @@ fn make_node<'js>(ctx: &Ctx<'js>, node: DomNode) -> Result<Object<'js>> {
             .enumerable(),
     )?;
     object.set("attributes", make_attributes(ctx, &node)?)?;
-    object.set("innerHTML", node.reference().inner_html().to_string())?;
-    object.set("outerHTML", node.reference().html().to_string())?;
-    object.set("textContent", node.text())?;
+    let inner_html = node.clone();
+    object.prop(
+        "innerHTML",
+        Accessor::from(move || inner_html.reference().inner_html().to_string()).enumerable(),
+    )?;
+    let outer_html = node.clone();
+    object.prop(
+        "outerHTML",
+        Accessor::from(move || outer_html.reference().html().to_string()).enumerable(),
+    )?;
+    let text_content = node.clone();
+    object.prop(
+        "textContent",
+        Accessor::from(move || text_content.text()).enumerable(),
+    )?;
     object.set("tagName", node.tag_name())?;
-    object.set("text", {
-        let text = node.text();
-        if text.is_empty() { node.data() } else { text }
-    })?;
-    object.set("data", node.data())?;
+    let node_text = node.clone();
+    object.prop(
+        "text",
+        Accessor::from(move || {
+            let text = node_text.text();
+            if text.is_empty() {
+                node_text.data()
+            } else {
+                text
+            }
+        })
+        .enumerable(),
+    )?;
+    let node_data = node.clone();
+    object.prop(
+        "data",
+        Accessor::from(move || node_data.data()).enumerable(),
+    )?;
     object.set("classList", class_names(&node))?;
     object.set("className", node.get_attribute("class").trim())?;
 
@@ -671,6 +703,36 @@ mod tests {
                     {"content":"", "data":"hidden &amp; raw", "visible":"Visible"}
                 ],
                 "button": "One Two"
+            })
+        );
+    }
+
+    #[test]
+    fn distinguishes_svg_style_from_html_data_and_defers_subtree_properties() {
+        let mut plugin = PluginRuntime::load("dom-foreign", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<main><style>html-data</style><svg><style>visible</style><script>svg-data</script><text>ordinary</text></svg></main>');
+                const styles = doc.getElementsByTagName('style');
+                const svg = doc.querySelector('svg');
+                const properties = ['innerHTML', 'outerHTML', 'textContent', 'text', 'data'];
+                return {
+                    htmlData: styles[0].data, htmlText: styles[0].textContent,
+                    svgText: styles[1].textContent, svgStyleData: styles[1].data,
+                    svgData: svg.data,
+                    lazy: properties.every(name => typeof Object.getOwnPropertyDescriptor(svg, name).get === 'function'),
+                    html: styles[1].innerHTML
+                };
+            };
+        "#, &json!({})).unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "htmlData": "html-data", "htmlText": "", "svgText": "visible",
+                "svgStyleData": "", "svgData": "svg-data", "lazy": true, "html": "visible"
             })
         );
     }
