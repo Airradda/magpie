@@ -172,10 +172,30 @@ impl DomNode {
     }
 
     fn get_attribute(&self, key: &str) -> String {
-        self.attributes()
-            .into_iter()
+        let attributes = self.attributes();
+        let value = attributes
+            .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(key))
-            .map(|(_, value)| value)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default();
+        if !value.is_empty() || !key.starts_with("abs:") {
+            return value.to_owned();
+        }
+        let Some((_, relative)) = attributes
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&key[4..]))
+        else {
+            return String::new();
+        };
+        // The host parses without a source URL. Only an absolute <base href>
+        // or an already-absolute attribute can resolve a relative reference.
+        let parsed = url::Url::parse(relative).ok().or_else(|| {
+            let base = self.document.base_uri()?;
+            url::Url::parse(base.as_ref()).ok()?.join(relative).ok()
+        });
+        parsed
+            .filter(|url| matches!(url.scheme(), "http" | "https" | "ftp" | "file"))
+            .map(|url| url.to_string())
             .unwrap_or_default()
     }
 
@@ -208,7 +228,10 @@ impl DomNode {
             .into_iter()
             .filter(|node| {
                 node.reference().has_attr("name")
-                    && node.get_attribute("name").trim().eq_ignore_ascii_case(name)
+                    && node
+                        .get_attribute("name")
+                        .trim_matches(|character| character <= '\u{20}')
+                        .eq_ignore_ascii_case(name.trim_matches(|character| character <= '\u{20}'))
             })
             .collect()
     }
@@ -736,6 +759,31 @@ mod tests {
             json!({
                 "htmlData": "html-data", "htmlText": "", "svgText": "visible",
                 "svgStyleData": "", "svgData": "svg-data", "lazy": true, "html": "visible"
+            })
+        );
+    }
+
+    #[test]
+    fn resolves_absolute_attribute_urls_and_normalizes_name_queries() {
+        let mut plugin = PluginRuntime::load("dom-urls", r##"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<html><head><base href="https://example.com/base/"></head><body><a href="https://example.com/x" name=" entry "></a><a href="../next"></a><a href="javascript:alert(1)"></a></body></html>');
+                const links = doc.getElementsByTagName('a');
+                const noBase = domParser.parseFromString('<a href="relative">x</a>').querySelector('a');
+                return {absolute: links[0].getAttribute('abs:href'), relative: links[1].getAttribute('abs:href'),
+                    unsupported: links[2].getAttribute('abs:href'), noBase: noBase.getAttribute('abs:href'),
+                    names: doc.getElementsByName('  ENTRY\t').length};
+            };
+        "##, &json!({})).unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "absolute":"https://example.com/x", "relative":"https://example.com/next",
+                "unsupported":"", "noBase":"", "names":1
             })
         );
     }
