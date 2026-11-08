@@ -148,7 +148,6 @@ const JAVASCRIPT_HELPERS: &str = r#"
     if (typeof globalThis.log !== "function") {
         globalThis.log = function (value) {
             if (value) {
-                globalThis.console.log(value);
                 globalThis.bridge.log(typeof value === "string" ? value : JSON.stringify(value, null, 4));
             }
         };
@@ -456,15 +455,19 @@ mod tests {
             let globals = ctx.globals();
             install_host_helpers(&ctx, &globals, "private-plugin".to_owned(), logs.clone())
                 .expect("install source helpers");
-            ctx.eval::<(), _>(r#"bridge.log("token value is held by the host sink");"#)
+            ctx.eval::<(), _>(r#"bridge.log("token value is held by the host sink"); log("once"); console.log("console", 2);"#)
                 .expect("log message");
         });
         assert_eq!(
             logs.0.borrow().as_slice(),
-            [(
-                "private-plugin".to_owned(),
-                "token value is held by the host sink".to_owned()
-            )]
+            [
+                (
+                    "private-plugin".to_owned(),
+                    "token value is held by the host sink".to_owned()
+                ),
+                ("private-plugin".to_owned(), "once".to_owned()),
+                ("private-plugin".to_owned(), "console 2".to_owned())
+            ]
         );
     }
 }
