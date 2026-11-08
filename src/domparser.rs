@@ -43,7 +43,7 @@ impl DomNode {
 
     fn text(&self) -> String {
         // jsoup's Element.text() separates block boundaries, preserves preformatted
-        // text, and excludes script/style data. Traverse iteratively on host input.
+        // text, and excludes raw element data. Traverse iteratively on host input.
         let mut text = String::new();
         let mut pending = vec![(self.reference(), false)];
         while let Some((node, closing)) = pending.pop() {
@@ -87,7 +87,7 @@ impl DomNode {
                     append_separator(&mut text);
                 }
                 // html5ever stores these raw data nodes as text; jsoup does not.
-                if matches!(name.as_str(), "script" | "style") {
+                if is_raw_data(&name) {
                     continue;
                 }
                 pending.push((node, true));
@@ -106,9 +106,9 @@ impl DomNode {
                 node.query(|inner| match &inner.data {
                     NodeData::Comment { contents } => contents.to_string(),
                     NodeData::Text { contents }
-                        if node.parent().is_some_and(|parent| {
-                            matches!(node_name(parent).as_str(), "script" | "style")
-                        }) =>
+                        if node
+                            .parent()
+                            .is_some_and(|parent| is_raw_data(&node_name(parent))) =>
                     {
                         contents.to_string()
                     }
@@ -227,6 +227,14 @@ fn append_separator(text: &mut String) {
     }
 }
 
+// These elements contain DataNodes in jsoup's HTML parser.
+fn is_raw_data(name: &str) -> bool {
+    matches!(
+        name,
+        "script" | "style" | "iframe" | "noembed" | "noframes" | "xmp"
+    )
+}
+
 // The HTML block inventory used by jsoup's text accumulator.
 fn is_block(name: &str) -> bool {
     matches!(
@@ -267,6 +275,7 @@ fn is_block(name: &str) -> bool {
             | "figcaption"
             | "form"
             | "fieldset"
+            | "button"
             | "ins"
             | "del"
             | "dl"
@@ -620,6 +629,39 @@ mod tests {
                 "data": "{ \"token\": \"a & b\" }.x { color: red; }note",
                 "scriptContent": "", "scriptText": "{ \"token\": \"a & b\" }",
                 "scriptData": "{ \"token\": \"a & b\" }", "ordinaryData": "", "treeValue": "Hello world"
+            })
+        );
+    }
+
+    #[test]
+    fn matches_jsoup_raw_data_and_button_boundaries() {
+        let mut plugin = PluginRuntime::load("raw-html", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const names = ["iframe", "noembed", "noframes", "xmp"];
+                return {
+                    raw: names.map(name => {
+                        const doc = domParser.parseFromString('<main><' + name + '>hidden &amp; raw</' + name + '>Visible</main>');
+                        const element = doc.querySelector(name);
+                        return {content: element.textContent, data: element.data, visible: doc.querySelector('main').textContent};
+                    }),
+                    button: domParser.parseFromString('<main><button>One</button>Two</main>').querySelector('main').textContent
+                };
+            };
+        "#, &json!({})).unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "raw": [
+                    {"content":"", "data":"hidden &amp; raw", "visible":"Visible"},
+                    {"content":"", "data":"hidden &amp; raw", "visible":"Visible"},
+                    {"content":"", "data":"hidden &amp; raw", "visible":"Visible"},
+                    {"content":"", "data":"hidden &amp; raw", "visible":"Visible"}
+                ],
+                "button": "One Two"
             })
         );
     }
