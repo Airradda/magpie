@@ -667,6 +667,25 @@ mod tests {
     }
 
     #[test]
+    fn matches_jsoup_separator_after_preformatted_blocks() {
+        let mut plugin = PluginRuntime::load("dom-pre-separators", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                return ["\t", "\n", "\f", " "].map(separator =>
+                    domParser.parseFromString('<main><pre>a' + separator + '</pre><span>b</span></main>')
+                        .querySelector('main').textContent);
+            };
+        "#, &json!({})).unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!(["a\t b", "a\n b", "a\u{000c} b", "a b"])
+        );
+    }
+
+    #[test]
     fn preserves_word_boundaries_preformatted_text_and_empty_attribute_queries() {
         let mut plugin = PluginRuntime::load("dom-text", r#"
             source.enable = function () {};

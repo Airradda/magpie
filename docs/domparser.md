@@ -44,6 +44,9 @@ This is not a web browser DOM. It does not support element mutation,
 or file loading, `DOMParser` constructors, XML parsing, or browser globals.
 Invalid selector diagnostics and edge-case CSS support can differ from jsoup,
 and HTML serialization and whitespace normalization can differ at its margins.
+Foreign-content CDATA is currently parsed as ordinary text by `dom_query`, so
+`data` omits its payload. Distinguishing it from adjacent ordinary SVG/MathML
+text requires retaining CDATA provenance during parsing.
 The focused fixtures cover real plugin-shaped nested links, entities, malformed
 list markup, selector queries, absent results and attributes, traversal, and a
 retained node across host calls and garbage collection, script data, preformatted/block text, empty/case-sensitive lookup inputs, and a 1500-level node-tree conversion. They do not establish
