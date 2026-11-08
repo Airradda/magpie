@@ -52,9 +52,9 @@ impl DomNode {
                 .map(|name| name.to_string())
                 .unwrap_or_default();
             if closing {
-                if is_block(&name)
+                if is_block(node)
                     && node.next_sibling().is_some_and(|next| {
-                        next.is_text() || (next.is_element() && !is_block(&node_name(next)))
+                        next.is_text() || (next.is_element() && !is_block(next))
                     })
                 {
                     append_separator(&mut text);
@@ -63,10 +63,11 @@ impl DomNode {
             }
             if node.is_text() {
                 let preserve = node.ancestors_it(Some(6)).any(|parent| {
-                    matches!(
-                        node_name(parent).as_str(),
-                        "pre" | "plaintext" | "title" | "textarea"
-                    )
+                    element_namespace(parent) == Some("http://www.w3.org/1999/xhtml")
+                        && matches!(
+                            node_name(parent).as_str(),
+                            "pre" | "plaintext" | "title" | "textarea"
+                        )
                 });
                 let value = node.text();
                 if preserve {
@@ -83,7 +84,10 @@ impl DomNode {
                 continue;
             }
             if node.is_element() {
-                if is_block(&name) || name == "br" {
+                if is_block(node)
+                    || (name == "br"
+                        && element_namespace(node) == Some("http://www.w3.org/1999/xhtml"))
+                {
                     append_separator(&mut text);
                 }
                 // html5ever stores these raw data nodes as text; jsoup does not.
@@ -210,7 +214,7 @@ impl DomNode {
             .into_iter()
             .filter(|node| {
                 node.get_attribute("class")
-                    .split_ascii_whitespace()
+                    .split(is_java_whitespace)
                     .any(|class| class.eq_ignore_ascii_case(class_name))
             })
             .collect()
@@ -268,8 +272,40 @@ fn is_raw_data(node: NodeRef<'_>) -> bool {
     .unwrap_or(false)
 }
 
+fn element_namespace(node: NodeRef<'_>) -> Option<&'static str> {
+    node.query(|inner| match &inner.data {
+        NodeData::Element(element) => match element.name.ns.as_ref() {
+            "http://www.w3.org/1999/xhtml" => Some("http://www.w3.org/1999/xhtml"),
+            "http://www.w3.org/2000/svg" => Some("http://www.w3.org/2000/svg"),
+            "http://www.w3.org/1998/Math/MathML" => Some("http://www.w3.org/1998/Math/MathML"),
+            _ => None,
+        },
+        _ => None,
+    })
+    .flatten()
+}
+
+// Java Character.isWhitespace excludes non-breaking spaces and NEL.
+fn is_java_whitespace(c: char) -> bool {
+    matches!(c, '\u{001c}'..='\u{001f}')
+        || (c.is_whitespace() && !matches!(c, '\u{0085}' | '\u{00a0}' | '\u{2007}' | '\u{202f}'))
+}
+
+fn is_block(node: NodeRef<'_>) -> bool {
+    let name = node_name(node).to_ascii_lowercase();
+    match element_namespace(node) {
+        Some("http://www.w3.org/2000/svg") => {
+            return matches!(name.as_str(), "svg" | "femerge" | "femergenode");
+        }
+        Some("http://www.w3.org/1998/Math/MathML") => return name == "math",
+        Some("http://www.w3.org/1999/xhtml") => {}
+        _ => return false,
+    }
+    is_html_block(&name)
+}
+
 // The HTML block inventory used by jsoup's text accumulator.
-fn is_block(name: &str) -> bool {
+fn is_html_block(name: &str) -> bool {
     matches!(
         name,
         "html"
@@ -481,7 +517,10 @@ fn make_node<'js>(ctx: &Ctx<'js>, node: DomNode) -> Result<Object<'js>> {
         Accessor::from(move || node_data.data()).enumerable(),
     )?;
     object.set("classList", class_names(&node))?;
-    object.set("className", node.get_attribute("class").trim())?;
+    object.set(
+        "className",
+        node.get_attribute("class").trim_matches(|c| c <= '\u{20}'),
+    )?;
 
     let get_attribute = node.clone();
     object.set(
@@ -759,6 +798,30 @@ mod tests {
             json!({
                 "htmlData": "html-data", "htmlText": "", "svgText": "visible",
                 "svgStyleData": "", "svgData": "svg-data", "lazy": true, "html": "visible"
+            })
+        );
+    }
+
+    #[test]
+    fn respects_foreign_namespaces_and_java_class_whitespace() {
+        let mut plugin = PluginRuntime::load("dom-namespaces", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<main><svg><title>One  Two</title><text>Three</text><feMerge>Four</feMerge><text>Five</text></svg><div class="\u2003featured\u2003"></div><div class="card\u2003featured"></div><div class="card\u00a0featured"></div></main>');
+                const svg = doc.querySelector('svg');
+                const first = doc.querySelector('div');
+                return { svg: svg.textContent, title: svg.querySelector('title').textContent,
+                    className: first.className, matches: doc.getElementsByClassName('featured').length };
+            };
+        "#, &json!({})).unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "svg": "One TwoThree Four Five", "title": "One Two",
+                "className": "\u{2003}featured\u{2003}", "matches": 2
             })
         );
     }
