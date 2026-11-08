@@ -464,6 +464,8 @@ impl HttpWorker {
                 .get("location")
                 .and_then(|value| value.to_str().ok())
                 .map(ToOwned::to_owned);
+            self.update_cookies(&mut state, &current_url, &response_headers);
+            self.clients.insert(client_id, state.clone());
             let mut stream = response.bytes_stream();
             let body_bytes = runtime.block_on(async {
                 let mut body = Vec::new();
@@ -477,8 +479,6 @@ impl HttpWorker {
                 }
                 Ok::<_, String>(body)
             })?;
-            self.update_cookies(&mut state, &current_url, &response_headers);
-
             if is_redirect(status.as_u16()) {
                 let location = location.ok_or_else(|| {
                     format!("HTTP redirect from {current_url} did not include a Location header")
@@ -911,7 +911,7 @@ mod tests {
                     "/latin1" => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=windows-1252\r\nContent-Length: 4\r\nConnection: close\r\n\r\ncaf\xe9".to_vec(),
                     "/missing" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno".to_vec(),
                     "/binary" => b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\x00\x7f\xff".to_vec(),
-                    "/redirect-denied" => b"HTTP/1.1 302 Found\r\nLocation: http://example.invalid/never\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                    "/redirect-denied" => b"HTTP/1.1 302 Found\r\nLocation: http://example.invalid/never\r\nSet-Cookie: challenge=retained; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     "/redirect-auth" => b"HTTP/1.1 302 Found\r\nLocation: /auth-check\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     "/redirect-cross-origin" => format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2:{port}/cross-origin-check\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
                     _ => b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec(),
@@ -1228,6 +1228,36 @@ mod tests {
         );
         let seen = server.join().unwrap();
         assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn retains_received_cookies_when_a_redirect_is_denied() {
+        let (base, server) = fixture_server(2);
+        let package = HttpPackage::new(HttpOptions::new(["127.0.0.1"])).unwrap();
+        let mut plugin = PluginRuntime::load_with_packages(
+            "redirect-cookie",
+            r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.run = function (base) {
+                let rejected = false;
+                try { http.GET(base + "/redirect-denied"); } catch (error) {
+                    rejected = error.message.includes("not permitted by allowUrls");
+                }
+                http.GET(base + "/retry");
+                return rejected;
+            };
+        "#,
+            &json!({}),
+            &[&package],
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let base = plugin.value_from_json(&json!(base)).unwrap();
+        let result = plugin.call_source("run", &[base]).unwrap();
+        assert_eq!(plugin.value_to_json(&result).unwrap(), json!(true));
+        let seen = server.join().unwrap();
+        assert!(seen[1].headers.contains("challenge=retained"));
     }
 
     #[test]

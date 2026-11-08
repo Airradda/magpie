@@ -104,7 +104,7 @@ budgets, or a complete plugin isolation policy.
 
 ## Validation
 
-The root locked test suite passes all 41 library tests, including 13 HTTP tests.
+The root locked test suite passes all 42 library tests, including 14 HTTP tests.
 Local TCP fixtures exercise QuickJS GET/POST calls, binary request and response
 bodies, authentication, cookie persistence, separate runtime state, permitted and
 denied redirects, cross-origin credential removal, response-header filtering,
