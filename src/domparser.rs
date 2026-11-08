@@ -73,7 +73,7 @@ impl DomNode {
                     text.push_str(value.as_ref());
                 } else {
                     for character in value.chars() {
-                        if character.is_whitespace() {
+                        if matches!(character, ' ' | '\t' | '\r' | '\n' | '\x0c' | '\u{00a0}') {
                             append_separator(&mut text);
                         } else if !matches!(character, '\u{200b}' | '\u{00ad}') {
                             text.push(character);
@@ -464,7 +464,16 @@ fn make_node<'js>(ctx: &Ctx<'js>, node: DomNode) -> Result<Object<'js>> {
     object.set(
         "getElementsByTagName",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, tag_name: String| {
-            make_array(&ctx, get_by_tag.with_tag_name(&tag_name))
+            if tag_name.is_empty() {
+                return Err(Error::new_from_js_message(
+                    "empty tag",
+                    "DOMNode",
+                    "tag name must not be empty",
+                ));
+            }
+            // jsoup validates before applying Java String.trim().
+            let normalized = tag_name.trim_matches(|character| character <= '\u{20}');
+            make_array(&ctx, get_by_tag.with_tag_name(normalized))
         })?,
     )?;
     let get_by_name = node.clone();
@@ -662,6 +671,31 @@ mod tests {
                     {"content":"", "data":"hidden &amp; raw", "visible":"Visible"}
                 ],
                 "button": "One Two"
+            })
+        );
+    }
+
+    #[test]
+    fn matches_jsoup_unicode_whitespace_and_tag_name_validation() {
+        let mut plugin = PluginRuntime::load("dom-normalization", r#"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<main><div>1&#8239;000 &nbsp; next</div></main>');
+                return {
+                    text: doc.querySelector('div').textContent,
+                    tags: doc.getElementsByTagName('  DIV\t').length,
+                    emptyRejected: (() => { try { doc.getElementsByTagName(''); return false; } catch (_) { return true; } })(),
+                    whitespaceOnly: doc.getElementsByTagName('  ').length
+                };
+            };
+        "#, &json!({})).unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "text": "1\u{202f}000 next", "tags": 1, "emptyRejected": true, "whitespaceOnly": 0
             })
         );
     }
