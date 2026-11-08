@@ -161,7 +161,10 @@ impl DomNode {
             .into_iter()
             .map(|attribute| {
                 (
-                    attribute.name.local.to_string(),
+                    match &attribute.name.prefix {
+                        Some(prefix) => format!("{}:{}", prefix, attribute.name.local),
+                        None => attribute.name.local.to_string(),
+                    },
                     attribute.value.to_string(),
                 )
             })
@@ -733,6 +736,31 @@ mod tests {
             json!({
                 "htmlData": "html-data", "htmlText": "", "svgText": "visible",
                 "svgStyleData": "", "svgData": "svg-data", "lazy": true, "html": "visible"
+            })
+        );
+    }
+
+    #[test]
+    fn preserves_foreign_attribute_prefixes_and_distinct_local_names() {
+        let mut plugin = PluginRuntime::load("dom-qualified-attrs", r##"
+            source.enable = function () {};
+            source.disable = function () {};
+            source.inspect = function () {
+                const doc = domParser.parseFromString('<svg><use href="#plain" xlink:href="#icon" xml:lang="en"></use></svg>');
+                const node = doc.querySelector('use');
+                return {attrs: node.attributes, plain: node.getAttribute('href'),
+                    qualified: node.getAttribute('xlink:href'),
+                    treeAttrs: node.toNodeTree().attributes};
+            };
+        "##, &json!({})).unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "attrs": {"href":"#plain", "xlink:href":"#icon", "xml:lang":"en"},
+                "plain":"#plain", "qualified":"#icon",
+                "treeAttrs": {"href":"#plain", "xlink:href":"#icon", "xml:lang":"en"}
             })
         );
     }
