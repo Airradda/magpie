@@ -23,6 +23,9 @@ wry = { version = "=0.57.0", default-features = false, features = ["os-webview",
 gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "d7b93788633994573116703dc9c1d1064b35bc56", version = "=0.1.2" }
 
 # Async + networking
+futures-util = "0.3"
+encoding_rs = "0.8"
+mime = "0.3"
 # wreq is used instead of reqwest for plugin-facing HTTP so Magpie can match
 # browser TLS, HTTP/1, HTTP/2, header, and device fingerprints when needed.
 tokio = { version = "1", features = ["full"] }
