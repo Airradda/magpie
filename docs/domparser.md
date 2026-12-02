@@ -28,11 +28,15 @@ Grayjay Android names below.
 Selectors search the receiver and its descendants. Selector relationships stop
 at the receiver boundary, including ancestor and sibling combinators. `:root`
 matches the receiver element or the first element child of a document. Class
-selectors and `getElementsByClassName` use ASCII case-insensitive comparison and
-Java whitespace rules for class tokens. Positional
-pseudo-classes on the receiver can differ from jsoup because the matcher does
-not see the receiver's siblings. `querySelector` and
-`getElementById` return `null` when there is no match. The plural query methods
+selectors and `getElementsByClassName` use Java-style Unicode case comparison
+and character whitespace rules. `classList` uses Java regex whitespace and
+preserves the first occurrence of each token. Attribute equality, prefix,
+suffix and substring selectors compare values case-insensitively. The selector
+engine uses CSS token matching for `~=`, which jsoup treats as a regex.
+Positional pseudo-classes on the receiver can differ from jsoup because the
+matcher does not see the receiver's siblings.
+
+`querySelector` and `getElementById` return `null` when there is no match. The plural query methods
 return an empty array. Missing attributes are empty strings, matching jsoup's
 `Element.attr`. Node handles retain their parsed document, so a node returned
 to Rust and called again after another QuickJS entry or garbage collection

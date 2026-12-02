@@ -11,10 +11,11 @@
 use std::rc::Rc;
 
 use dom_query::{Document, Matcher, NodeData, NodeId, NodeRef};
+use icu_casemap::CaseMapper;
 use rquickjs::{Array, Ctx, Error, Function, Object, Result, Value, object::Accessor};
 use selectors::{
     Element, OpaqueElement,
-    attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint},
+    attr::{AttrSelectorOperation, AttrSelectorOperator, CaseSensitivity, NamespaceConstraint},
     bloom::BloomFilter,
     context::{MatchingContext, SelectorCaches},
     matching::ElementSelectorFlags,
@@ -104,7 +105,51 @@ impl<'a> Element for ScopedElement<'a> {
         name: &<Self::Impl as SelectorImpl>::LocalName,
         operation: &AttrSelectorOperation<&<Self::Impl as SelectorImpl>::AttrValue>,
     ) -> bool {
-        self.node.attr_matches(ns, name, operation)
+        let AttrSelectorOperation::WithValue {
+            operator, value, ..
+        } = operation
+        else {
+            return self.node.attr_matches(ns, name, operation);
+        };
+        use AttrSelectorOperator::{Equal, Prefix, Substring, Suffix};
+        if !matches!(operator, Equal | Prefix | Substring | Suffix) {
+            return self.node.attr_matches(ns, name, operation);
+        }
+
+        self.node.query_or(false, |node| {
+            let NodeData::Element(element) = &node.data else {
+                return false;
+            };
+            element.attrs.iter().any(|attr| {
+                if matches!(ns, NamespaceConstraint::Specific(url) if **url != attr.name.ns)
+                    || attr.name.local != **name
+                {
+                    return false;
+                }
+                let text: &str = &attr.value;
+                let value = value.as_ref();
+                match operator {
+                    Equal => {
+                        // jsoup normalizes the selector operand and trims the attribute value.
+                        let text = text.trim_matches(|c| c <= '\u{20}');
+                        let value = value.trim_matches(|c| c <= '\u{20}');
+                        if value.is_ascii() {
+                            java_eq_ignore_case(text, value)
+                        } else {
+                            java_eq_ignore_case(text, &value.to_lowercase())
+                        }
+                    }
+                    _ if text.is_ascii() && value.is_ascii() => {
+                        operator.eval_str(text, value, CaseSensitivity::AsciiCaseInsensitive)
+                    }
+                    _ => operator.eval_str(
+                        &text.to_lowercase(),
+                        &value.to_lowercase(),
+                        CaseSensitivity::CaseSensitive,
+                    ),
+                }
+            })
+        })
     }
 
     fn match_non_ts_pseudo_class(
@@ -466,12 +511,24 @@ fn element_namespace(node: NodeRef<'_>) -> Option<&'static str> {
     .flatten()
 }
 
+fn java_eq_ignore_case(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
+    // Java's comparison uses simple per-character mappings, so an expansion
+    // such as sharp S to SS does not turn two different class names into a match.
+    let mapper = CaseMapper::new();
+    let fold = |c| mapper.simple_lowercase(mapper.simple_uppercase(c));
+    left.chars().map(fold).eq(right.chars().map(fold))
+}
+
 fn node_has_class(node: NodeRef<'_>, class_name: &str) -> bool {
     !class_name.is_empty()
         && node.attr("class").is_some_and(|value| {
-            value
-                .split(is_java_whitespace)
-                .any(|class| class.eq_ignore_ascii_case(class_name))
+            java_eq_ignore_case(&value, class_name)
+                || value
+                    .split(is_java_whitespace)
+                    .any(|class| java_eq_ignore_case(class, class_name))
         })
 }
 
@@ -572,7 +629,12 @@ fn is_html_block(name: &str) -> bool {
 
 fn class_names(node: &DomNode) -> Vec<String> {
     let mut classes = Vec::new();
-    for class in node.get_attribute("class").split_ascii_whitespace() {
+    let attribute = node.get_attribute("class");
+    let value = attribute.trim_matches(|c| c <= '\u{20}');
+    for class in value.split(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')) {
+        if class.is_empty() {
+            continue;
+        }
         if !classes.iter().any(|existing| existing == class) {
             classes.push(class.to_owned());
         }
@@ -810,6 +872,50 @@ mod tests {
     use serde_json::json;
 
     use crate::runtime::PluginRuntime;
+
+    #[test]
+    fn selectors_and_class_list_follow_jsoup_case_and_whitespace_rules() {
+        let mut plugin = PluginRuntime::load(
+            "dom-selector-case",
+            r#"
+                source.enable = function () {};
+                source.inspect = function () {
+                    const doc = domParser.parseFromString(
+                        '<!doctype html><div class="card\u000bÄ ß Σ\u2003İ card" ' +
+                        'data-kind=" ViDeO " data-name="ÄBC" data-edge=" AbCd "></div>' +
+                        '<div class="other" data-kind="audio"></div>'
+                    );
+                    const card = doc.querySelector('.card');
+                    return {
+                        equal: doc.querySelectorAll('[data-kind=VIDEO]').length,
+                        unicodeEqual: doc.querySelectorAll('[data-name=äbc]').length,
+                        wrong: doc.querySelectorAll('[data-kind=DOC]').length,
+                        prefix: doc.querySelector('[data-edge^=" aB"]')?.tagName,
+                        suffix: doc.querySelector('[data-edge$="cD "]')?.tagName,
+                        substring: doc.querySelector('[data-name*="äB"]')?.tagName,
+                        unicodeClass: doc.querySelector('.ä.ς.i')?.tagName,
+                        namedClass: doc.getElementsByClassName('ä').length,
+                        sharpS: doc.querySelector('.ẞ')?.tagName,
+                        noExpansion: doc.querySelector('.SS') === null,
+                        classes: card.classList
+                    };
+                };
+            "#,
+            &json!({}),
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "equal": 1, "unicodeEqual": 1, "wrong": 0, "prefix": "DIV", "suffix": "DIV",
+                "substring": "DIV", "unicodeClass": "DIV", "namedClass": 1,
+                "sharpS": "DIV", "noExpansion": true,
+                "classes": ["card", "Ä", "ß", "Σ\u{2003}İ"]
+            })
+        );
+    }
 
     #[test]
     fn selector_combinators_stay_inside_the_receiver() {
