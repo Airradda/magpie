@@ -33,6 +33,8 @@ and character whitespace rules. `classList` uses Java regex whitespace and
 preserves the first occurrence of each token. Attribute equality, prefix,
 suffix and substring selectors compare values case-insensitively. The selector
 engine uses CSS token matching for `~=`, which jsoup treats as a regex.
+`:contains("text")` searches normalized visible text case-insensitively.
+`getElementsByName` trims names and uses Java-style Unicode case comparison.
 Positional pseudo-classes on the receiver can differ from jsoup because the
 matcher does not see the receiver's siblings.
 

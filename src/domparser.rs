@@ -10,6 +10,7 @@
 
 use std::rc::Rc;
 
+use cssparser::{Parser, ParserInput, ToCss};
 use dom_query::{Document, Matcher, NodeData, NodeId, NodeRef};
 use icu_casemap::CaseMapper;
 use rquickjs::{Array, Ctx, Error, Function, Object, Result, Value, object::Accessor};
@@ -157,6 +158,25 @@ impl<'a> Element for ScopedElement<'a> {
         pseudo: &<Self::Impl as SelectorImpl>::NonTSPseudoClass,
         context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
+        // dom_query keeps its parsed pseudo-class type private. Its CSS form
+        // preserves the string argument, including quotes and escape sequences.
+        let serialized = pseudo.to_css_string();
+        if let Some(argument) = serialized
+            .strip_prefix(":contains(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let mut input = ParserInput::new(argument);
+            let mut parser = Parser::new(&mut input);
+            if let Ok(needle) = parser.expect_string_cloned()
+                && parser.is_exhausted()
+            {
+                let mut normalized = String::new();
+                append_normalized_text(&mut normalized, &needle, true);
+                return visible_text(self.node)
+                    .to_lowercase()
+                    .contains(&normalized.to_lowercase());
+            }
+        }
         self.node.match_non_ts_pseudo_class(pseudo, context)
     }
 
@@ -260,64 +280,7 @@ impl DomNode {
     }
 
     fn text(&self) -> String {
-        // jsoup's Element.text() separates block boundaries, preserves preformatted
-        // text, and excludes raw element data. Traverse iteratively on host input.
-        let mut text = String::new();
-        let mut pending = vec![(self.reference(), false)];
-        while let Some((node, closing)) = pending.pop() {
-            let name = node
-                .node_name()
-                .map(|name| name.to_string())
-                .unwrap_or_default();
-            if closing {
-                if is_block(node)
-                    && node.next_sibling().is_some_and(|next| {
-                        next.is_text() || (next.is_element() && !is_block(next))
-                    })
-                {
-                    append_separator(&mut text);
-                }
-                continue;
-            }
-            if node.is_text() {
-                let preserve = node.ancestors_it(Some(6)).any(|parent| {
-                    element_namespace(parent) == Some("http://www.w3.org/1999/xhtml")
-                        && matches!(
-                            node_name(parent).as_str(),
-                            "pre" | "plaintext" | "title" | "textarea"
-                        )
-                });
-                let value = node.text();
-                if preserve {
-                    text.push_str(value.as_ref());
-                } else {
-                    for character in value.chars() {
-                        if matches!(character, ' ' | '\t' | '\r' | '\n' | '\x0c' | '\u{00a0}') {
-                            append_separator(&mut text);
-                        } else if !matches!(character, '\u{200b}' | '\u{00ad}') {
-                            text.push(character);
-                        }
-                    }
-                }
-                continue;
-            }
-            if node.is_element() {
-                if is_block(node)
-                    || (name == "br"
-                        && element_namespace(node) == Some("http://www.w3.org/1999/xhtml"))
-                {
-                    append_separator(&mut text);
-                }
-                // html5ever stores these raw data nodes as text; jsoup does not.
-                if is_raw_data(node) {
-                    continue;
-                }
-                pending.push((node, true));
-            }
-            pending.extend(node.children_it(true).map(|child| (child, false)));
-        }
-        text.trim_matches(|character| character <= '\u{20}')
-            .to_owned()
+        visible_text(self.reference())
     }
 
     fn data(&self) -> String {
@@ -454,17 +417,84 @@ impl DomNode {
     }
 
     fn with_name(&self, name: &str) -> Vec<Self> {
+        let name = name.trim_matches(|c| c <= '\u{20}').to_lowercase();
         self.descendants_including_self()
             .into_iter()
             .filter(|node| {
-                node.reference().has_attr("name")
-                    && node
-                        .get_attribute("name")
-                        .trim_matches(|character| character <= '\u{20}')
-                        .eq_ignore_ascii_case(name.trim_matches(|character| character <= '\u{20}'))
+                node.reference().attr("name").is_some_and(|value| {
+                    java_eq_ignore_case(value.trim_matches(|c| c <= '\u{20}'), &name)
+                })
             })
             .collect()
     }
+}
+
+fn append_normalized_text(text: &mut String, input: &str, preserve_leading: bool) {
+    for character in input.chars() {
+        if matches!(character, ' ' | '\t' | '\r' | '\n' | '\x0c' | '\u{00a0}') {
+            if preserve_leading && text.is_empty() {
+                text.push(' ');
+            } else {
+                append_separator(text);
+            }
+        } else if !matches!(character, '\u{200b}' | '\u{00ad}') {
+            text.push(character);
+        }
+    }
+}
+
+fn visible_text(root: NodeRef<'_>) -> String {
+    // jsoup's Element.text() separates block boundaries, preserves preformatted
+    // text, and excludes raw element data. Traverse iteratively on host input.
+    let mut text = String::new();
+    let mut pending = vec![(root, false)];
+    while let Some((node, closing)) = pending.pop() {
+        let name = node
+            .node_name()
+            .map(|name| name.to_string())
+            .unwrap_or_default();
+        if closing {
+            if is_block(node)
+                && node
+                    .next_sibling()
+                    .is_some_and(|next| next.is_text() || (next.is_element() && !is_block(next)))
+            {
+                append_separator(&mut text);
+            }
+            continue;
+        }
+        if node.is_text() {
+            let preserve = node.ancestors_it(Some(6)).any(|parent| {
+                element_namespace(parent) == Some("http://www.w3.org/1999/xhtml")
+                    && matches!(
+                        node_name(parent).as_str(),
+                        "pre" | "plaintext" | "title" | "textarea"
+                    )
+            });
+            let value = node.text();
+            if preserve {
+                text.push_str(value.as_ref());
+            } else {
+                append_normalized_text(&mut text, value.as_ref(), false);
+            }
+            continue;
+        }
+        if node.is_element() {
+            if is_block(node)
+                || (name == "br" && element_namespace(node) == Some("http://www.w3.org/1999/xhtml"))
+            {
+                append_separator(&mut text);
+            }
+            // html5ever stores these raw data nodes as text; jsoup does not.
+            if is_raw_data(node) {
+                continue;
+            }
+            pending.push((node, true));
+        }
+        pending.extend(node.children_it(true).map(|child| (child, false)));
+    }
+    text.trim_matches(|character| character <= '\u{20}')
+        .to_owned()
 }
 
 fn node_name(node: NodeRef<'_>) -> String {
@@ -872,6 +902,41 @@ mod tests {
     use serde_json::json;
 
     use crate::runtime::PluginRuntime;
+
+    #[test]
+    fn contains_and_name_queries_match_normalized_unicode_text() {
+        let mut plugin = PluginRuntime::load(
+            "dom-normalized-selectors",
+            r#"
+                source.enable = function () {};
+                source.inspect = function () {
+                    const doc = domParser.parseFromString(
+                        '<main><div id="target" name="  Ä  ">Hello&nbsp;<span>WÖRLD</span> &quot;Quoted&quot;' +
+                        '<script>Hidden</script></div><div id="other">Other</div></main>'
+                    );
+                    return {
+                        normalized: doc.querySelector('div:contains("hello   wörld")')?.getAttribute('id'),
+                        escaped: doc.querySelector('div:contains(' + JSON.stringify('"quoted"') + ')')?.getAttribute('id'),
+                        hidden: doc.querySelector('div:contains("hidden")') === null,
+                        nested: doc.querySelector('div:not(:contains("HELLO"))')?.getAttribute('id'),
+                        names: doc.getElementsByName('\t ä \n').map(node => node.getAttribute('id')),
+                        absentName: doc.getElementsByName('').length
+                    };
+                };
+            "#,
+            &json!({}),
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "normalized": "target", "escaped": "target", "hidden": true, "nested": "other",
+                "names": ["target"], "absentName": 0
+            })
+        );
+    }
 
     #[test]
     fn selectors_and_class_list_follow_jsoup_case_and_whitespace_rules() {
