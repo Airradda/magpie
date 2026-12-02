@@ -19,6 +19,8 @@ rquickjs = { version = "=0.11.0", features = ["full"] }
 # This version is already locked through Wry; declaring it directly makes the
 # plugin-host dependency explicit without coupling the package to a WebView.
 dom_query = "=0.28.0"
+# Keep the CDATA adapter on the same tokenizer as dom_query.
+html5ever = "=0.39.0"
 # Keep this in sync with dom_query's selector traits.
 selectors = "=0.38.0"
 cssparser = "=0.37.0"

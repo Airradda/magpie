@@ -4179,6 +4179,7 @@ dependencies = [
  "gpui-ce",
  "gpui-video-player",
  "gpui_ce_platform",
+ "html5ever",
  "icu_casemap",
  "md-5",
  "mime",

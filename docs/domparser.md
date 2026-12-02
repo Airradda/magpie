@@ -45,7 +45,7 @@ to Rust and called again after another QuickJS entry or garbage collection
 keeps working. Each lookup may create a new wrapper object, as the Android host
 does, so callers must not use wrapper reference equality as node identity.
 
-`textContent` extracts visible text with block separators and preserves preformatted whitespace. Script/style contents and comments are available through `data` instead. As in the Android host, `text` falls back to data when visible text is empty. Class lists remove duplicates, named lookups require the attribute to exist, and empty ID/class queries throw. These behaviors follow [jsoup 1.21.2](https://github.com/jhy/jsoup/blob/jsoup-1.21.2/src/main/java/org/jsoup/nodes/Element.java). Text traversal and node-tree conversion use iterative host traversal.
+`textContent` extracts visible text with block separators and preserves preformatted whitespace. Script/style contents, comments, and foreign-content CDATA are available through `data`. As in the Android host, `text` falls back to data when visible text is empty. Class lists remove duplicates, named lookups require the attribute to exist, and empty ID/class queries throw. These behaviors follow [jsoup 1.21.2](https://github.com/jhy/jsoup/blob/jsoup-1.21.2/src/main/java/org/jsoup/nodes/Element.java). Text traversal and node-tree conversion use iterative host traversal.
 
 `dispose()` exists for package compatibility and is a no-op. There is no V8 proxy to release. Parsed documents are released when their last native wrapper is collected; disposal does not immediately invalidate a referenced wrapper.
 
@@ -56,14 +56,14 @@ This is not a web browser DOM. It does not support element mutation,
 or file loading, `DOMParser` constructors, XML parsing, or browser globals.
 Invalid selector diagnostics and edge-case CSS support can differ from jsoup,
 and HTML serialization and whitespace normalization can differ at its margins.
-Foreign-content CDATA is currently parsed as ordinary text by `dom_query`, so
-`data` omits its payload. Distinguishing it from adjacent ordinary SVG/MathML
-text requires retaining CDATA provenance during parsing.
+The parser records foreign-content CDATA separately from neighboring text for
+`data`. Visible text and HTML serialization still treat CDATA as parsed text,
+so they can differ from jsoup for CDATA whitespace and delimiters.
 
 The direct `dom_query` dependency remains pinned to 0.28.0. Version 0.30.0
 uses newer html5ever and selector versions and still merges adjacent text nodes;
-an upgrade alone does not preserve CDATA provenance. Upgrading requires a
-separate selector and parsing compatibility check against the Grayjay host.
+the CDATA adapter depends on the pinned tokenizer callback and input buffering.
+A parser upgrade needs a selector and CDATA compatibility check.
 The focused fixtures cover real plugin-shaped nested links, entities, malformed
 list markup, selector queries, absent results and attributes, traversal, and a
 retained node across host calls and garbage collection, script data, preformatted/block text, empty/case-sensitive lookup inputs, and a 1500-level node-tree conversion. They do not establish

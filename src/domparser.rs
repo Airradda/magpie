@@ -23,6 +23,8 @@ use selectors::{
     parser::SelectorImpl,
 };
 
+mod cdata;
+
 // dom_query's matcher follows the Element relationships supplied to it. Keep
 // those relationships inside the query receiver without changing the DOM.
 #[derive(Clone, Copy, Debug)]
@@ -253,19 +255,25 @@ impl<'a> Element for ScopedElement<'a> {
 
 #[derive(Clone)]
 struct DomNode {
-    document: Rc<Document>,
+    document: Rc<ParsedDocument>,
     node_id: NodeId,
+}
+
+struct ParsedDocument {
+    dom: Document,
+    cdata: cdata::CdataSpans,
 }
 
 impl DomNode {
     fn root(html: String) -> Self {
-        let document = Rc::new(Document::from(html));
-        let node_id = document.root().id;
+        let (dom, cdata) = cdata::parse(html);
+        let node_id = dom.root().id;
+        let document = Rc::new(ParsedDocument { dom, cdata });
         Self { document, node_id }
     }
 
     fn reference(&self) -> NodeRef<'_> {
-        NodeRef::new(self.node_id, &self.document.tree)
+        NodeRef::new(self.node_id, &self.document.dom.tree)
     }
 
     fn node_type(&self) -> String {
@@ -293,6 +301,14 @@ impl DomNode {
                     NodeData::Text { contents } if node.parent().is_some_and(is_raw_data) => {
                         contents.to_string()
                     }
+                    NodeData::Text { contents } => self
+                        .document
+                        .cdata
+                        .get(&node.id)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|span| contents.get(span.clone()))
+                        .collect(),
                     _ => String::new(),
                 })
             })
@@ -387,7 +403,7 @@ impl DomNode {
         // The host parses without a source URL. Only an absolute <base href>
         // or an already-absolute attribute can resolve a relative reference.
         let parsed = url::Url::parse(relative).ok().or_else(|| {
-            let base = self.document.base_uri()?;
+            let base = self.document.dom.base_uri()?;
             url::Url::parse(base.as_ref()).ok()?.join(relative).ok()
         });
         parsed
@@ -1121,6 +1137,48 @@ mod tests {
                     "attributes": {"class": "card featured", "name": "entry"}
                 }
             }),
+        );
+    }
+
+    #[test]
+    fn preserves_foreign_cdata_without_including_adjacent_ordinary_text() {
+        let mut plugin = PluginRuntime::load(
+            "dom-cdata",
+            r#"
+                source.enable = function () {};
+                source.inspect = function () {
+                    const doc = domParser.parseFromString(
+                        '<main><svg>before<![CDATA[a<b]]>middle<![CDATA[&amp;]]>after' +
+                        '<text>plain</text><text><![CDATA[δ]]></text><!--comment--></svg>' +
+                        '<math><mi>ordinary<![CDATA[x&y]]>tail</mi></math>' +
+                        '<p>&lt;![CDATA[escaped]]></p><script><![CDATA[literal]]></script></main>'
+                    );
+                    const svg = doc.querySelector('svg');
+                    const math = doc.querySelector('math');
+                    const script = doc.querySelector('script');
+                    const unclosed = domParser.parseFromString('<svg>before<![CDATA[unclosed');
+                    return {
+                        svg: svg.data, math: math.data, ancestor: doc.querySelector('main').data,
+                        plain: svg.querySelector('text').data,
+                        escaped: doc.querySelector('p').data, script: script.data,
+                        unclosed: unclosed.querySelector('svg').data,
+                        visible: svg.textContent
+                    };
+                };
+            "#,
+            &json!({}),
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "svg": "a<b&amp;δcomment", "math": "x&y",
+                "ancestor": "a<b&amp;δcommentx&y<![CDATA[literal]]>",
+                "plain": "", "escaped": "", "script": "<![CDATA[literal]]>",
+                "unclosed": "unclosed", "visible": "beforea<bmiddle&amp;afterplainδ"
+            })
         );
     }
 
