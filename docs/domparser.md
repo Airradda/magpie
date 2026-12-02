@@ -26,7 +26,10 @@ Grayjay Android names below.
   `querySelectorAll`, `toNodeTree`, `toNodeTreeJson`, and `dispose`.
 
 Selectors search the receiver and its descendants. Selector relationships stop
-at the receiver boundary, including ancestor and sibling combinators. Positional
+at the receiver boundary, including ancestor and sibling combinators. `:root`
+matches the receiver element or the first element child of a document. Class
+selectors and `getElementsByClassName` use ASCII case-insensitive comparison and
+Java whitespace rules for class tokens. Positional
 pseudo-classes on the receiver can differ from jsoup because the matcher does
 not see the receiver's siblings. `querySelector` and
 `getElementById` return `null` when there is no match. The plural query methods

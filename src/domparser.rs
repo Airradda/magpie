@@ -146,9 +146,9 @@ impl<'a> Element for ScopedElement<'a> {
     fn has_class(
         &self,
         name: &<Self::Impl as SelectorImpl>::LocalName,
-        case: CaseSensitivity,
+        _case: CaseSensitivity,
     ) -> bool {
-        Element::has_class(&self.node, name, case)
+        node_has_class(self.node, name)
     }
 
     fn has_custom_state(&self, name: &<Self::Impl as SelectorImpl>::Identifier) -> bool {
@@ -171,7 +171,14 @@ impl<'a> Element for ScopedElement<'a> {
     }
 
     fn is_root(&self) -> bool {
-        self.node.is_root()
+        let tree = self.node.tree;
+        if self.receiver == tree.root_id() {
+            return tree
+                .root()
+                .first_element_child()
+                .is_some_and(|root| root.id == self.node.id);
+        }
+        self.node.id == self.receiver
     }
 
     fn add_element_unique_hashes(&self, filter: &mut BloomFilter) -> bool {
@@ -390,11 +397,7 @@ impl DomNode {
     fn with_class(&self, class_name: &str) -> Vec<Self> {
         self.descendants_including_self()
             .into_iter()
-            .filter(|node| {
-                node.get_attribute("class")
-                    .split(is_java_whitespace)
-                    .any(|class| class.eq_ignore_ascii_case(class_name))
-            })
+            .filter(|node| node_has_class(node.reference(), class_name))
             .collect()
     }
 
@@ -461,6 +464,15 @@ fn element_namespace(node: NodeRef<'_>) -> Option<&'static str> {
         _ => None,
     })
     .flatten()
+}
+
+fn node_has_class(node: NodeRef<'_>, class_name: &str) -> bool {
+    !class_name.is_empty()
+        && node.attr("class").is_some_and(|value| {
+            value
+                .split(is_java_whitespace)
+                .any(|class| class.eq_ignore_ascii_case(class_name))
+        })
 }
 
 // Java Character.isWhitespace excludes non-breaking spaces and NEL.
@@ -808,12 +820,18 @@ mod tests {
                 source.disable = function () {};
                 source.inspect = function () {
                     const doc = domParser.parseFromString(
-                        '<aside></aside><section><p>One</p><p>Two</p></section><footer></footer>'
+                        '<!doctype html><aside></aside><section class="card"><p class="tile\u2003Featured">One</p><p class="tile\u00a0featured">Two</p></section><footer></footer>'
                     );
                     const section = doc.querySelector('body > section');
                     const internal = section.querySelector('section > p + p');
                     return {
                         receiver: section.querySelector('section').tagName,
+                        nestedRoot: section.querySelector(':root')?.tagName,
+                        rootChildren: section.querySelectorAll(':root > p').length,
+                        documentRoot: doc.querySelector(':root')?.tagName,
+                        classSelector: doc.querySelector('.CARD')?.tagName,
+                        nestedClass: section.querySelectorAll('p.FEATURED').map(p => p.textContent),
+                        namedClass: section.getElementsByClassName('FEATURED').map(p => p.textContent),
                         ancestor: section.querySelector('body section') === null,
                         descendant: section.querySelectorAll('body > section > p').length,
                         sibling: section.querySelectorAll('aside + section, aside ~ section').length,
@@ -835,7 +853,9 @@ mod tests {
         assert_eq!(
             plugin.value_to_json(&result).unwrap(),
             json!({
-                "receiver": "SECTION", "ancestor": true, "descendant": 0,
+                "receiver": "SECTION", "nestedRoot": "SECTION", "rootChildren": 2,
+                "documentRoot": "HTML", "classSelector": "SECTION",
+                "nestedClass": ["One"], "namedClass": ["One"], "ancestor": true, "descendant": 0,
                 "sibling": 0, "nested": 0, "outsideHas": true, "insideHas": "SECTION",
                 "inside": "Two", "insideParent": "SECTION", "originalParent": "BODY",
                 "document": 2
