@@ -4161,6 +4161,7 @@ dependencies = [
  "rquickjs",
  "rsa",
  "rusqlite",
+ "selectors",
  "serde",
  "serde_json",
  "sha2",

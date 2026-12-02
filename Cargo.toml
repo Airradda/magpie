@@ -19,6 +19,8 @@ rquickjs = { version = "=0.11.0", features = ["full"] }
 # This version is already locked through Wry; declaring it directly makes the
 # plugin-host dependency explicit without coupling the package to a WebView.
 dom_query = "=0.28.0"
+# Keep this in sync with dom_query's selector traits.
+selectors = "=0.38.0"
 
 # Browser support is a separate adapter candidate, not a GPUI element.
 wry = { version = "=0.57.0", default-features = false, features = ["os-webview", "x11"] }

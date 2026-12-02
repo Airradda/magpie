@@ -25,7 +25,10 @@ Grayjay Android names below.
   `getElementsByTagName`, `getElementsByName`, `querySelector`,
   `querySelectorAll`, `toNodeTree`, `toNodeTreeJson`, and `dispose`.
 
-Selectors search the receiver and its descendants. `querySelector` and
+Selectors search the receiver and its descendants. Selector relationships stop
+at the receiver boundary, including ancestor and sibling combinators. Positional
+pseudo-classes on the receiver can differ from jsoup because the matcher does
+not see the receiver's siblings. `querySelector` and
 `getElementById` return `null` when there is no match. The plural query methods
 return an empty array. Missing attributes are empty strings, matching jsoup's
 `Element.attr`. Node handles retain their parsed document, so a node returned

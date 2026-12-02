@@ -12,6 +12,172 @@ use std::rc::Rc;
 
 use dom_query::{Document, Matcher, NodeData, NodeId, NodeRef};
 use rquickjs::{Array, Ctx, Error, Function, Object, Result, Value, object::Accessor};
+use selectors::{
+    Element, OpaqueElement,
+    attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint},
+    bloom::BloomFilter,
+    context::{MatchingContext, SelectorCaches},
+    matching::ElementSelectorFlags,
+    parser::SelectorImpl,
+};
+
+// dom_query's matcher follows the Element relationships supplied to it. Keep
+// those relationships inside the query receiver without changing the DOM.
+#[derive(Clone, Copy, Debug)]
+struct ScopedElement<'a> {
+    node: NodeRef<'a>,
+    receiver: NodeId,
+}
+
+impl<'a> ScopedElement<'a> {
+    fn related(self, node: Option<NodeRef<'a>>) -> Option<Self> {
+        node.map(|node| ScopedElement {
+            node,
+            receiver: self.receiver,
+        })
+    }
+}
+
+impl<'a> Element for ScopedElement<'a> {
+    type Impl = <NodeRef<'a> as Element>::Impl;
+
+    fn parent_element(&self) -> Option<Self> {
+        if self.node.id == self.receiver {
+            return None;
+        }
+        self.related(self.node.parent_element())
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        if self.node.id == self.receiver {
+            return None;
+        }
+        self.related(self.node.prev_sibling_element())
+    }
+
+    fn next_sibling_element(&self) -> Option<Self> {
+        if self.node.id == self.receiver {
+            return None;
+        }
+        self.related(self.node.next_sibling_element())
+    }
+
+    fn first_element_child(&self) -> Option<Self> {
+        self.related(self.node.first_element_child())
+    }
+
+    fn opaque(&self) -> OpaqueElement {
+        self.node.opaque()
+    }
+
+    fn parent_node_is_shadow_root(&self) -> bool {
+        false
+    }
+
+    fn containing_shadow_host(&self) -> Option<Self> {
+        None
+    }
+
+    fn is_pseudo_element(&self) -> bool {
+        false
+    }
+
+    fn is_html_element_in_html_document(&self) -> bool {
+        self.node.is_html_element_in_html_document()
+    }
+
+    fn has_local_name(&self, name: &<Self::Impl as SelectorImpl>::BorrowedLocalName) -> bool {
+        self.node.has_local_name(name)
+    }
+
+    fn has_namespace(&self, ns: &<Self::Impl as SelectorImpl>::BorrowedNamespaceUrl) -> bool {
+        self.node.has_namespace(ns)
+    }
+
+    fn is_same_type(&self, other: &Self) -> bool {
+        self.node.is_same_type(&other.node)
+    }
+
+    fn attr_matches(
+        &self,
+        ns: &NamespaceConstraint<&<Self::Impl as SelectorImpl>::NamespaceUrl>,
+        name: &<Self::Impl as SelectorImpl>::LocalName,
+        operation: &AttrSelectorOperation<&<Self::Impl as SelectorImpl>::AttrValue>,
+    ) -> bool {
+        self.node.attr_matches(ns, name, operation)
+    }
+
+    fn match_non_ts_pseudo_class(
+        &self,
+        pseudo: &<Self::Impl as SelectorImpl>::NonTSPseudoClass,
+        context: &mut MatchingContext<Self::Impl>,
+    ) -> bool {
+        self.node.match_non_ts_pseudo_class(pseudo, context)
+    }
+
+    fn match_pseudo_element(
+        &self,
+        pseudo: &<Self::Impl as SelectorImpl>::PseudoElement,
+        context: &mut MatchingContext<Self::Impl>,
+    ) -> bool {
+        self.node.match_pseudo_element(pseudo, context)
+    }
+
+    fn apply_selector_flags(&self, flags: ElementSelectorFlags) {
+        self.node.apply_selector_flags(flags);
+    }
+
+    fn is_link(&self) -> bool {
+        self.node.is_link()
+    }
+
+    fn is_html_slot_element(&self) -> bool {
+        self.node.is_html_slot_element()
+    }
+
+    fn has_id(
+        &self,
+        name: &<Self::Impl as SelectorImpl>::Identifier,
+        case: CaseSensitivity,
+    ) -> bool {
+        self.node.has_id(name, case)
+    }
+
+    fn has_class(
+        &self,
+        name: &<Self::Impl as SelectorImpl>::LocalName,
+        case: CaseSensitivity,
+    ) -> bool {
+        Element::has_class(&self.node, name, case)
+    }
+
+    fn has_custom_state(&self, name: &<Self::Impl as SelectorImpl>::Identifier) -> bool {
+        self.node.has_custom_state(name)
+    }
+
+    fn imported_part(
+        &self,
+        name: &<Self::Impl as SelectorImpl>::Identifier,
+    ) -> Option<<Self::Impl as SelectorImpl>::Identifier> {
+        self.node.imported_part(name)
+    }
+
+    fn is_part(&self, name: &<Self::Impl as SelectorImpl>::Identifier) -> bool {
+        self.node.is_part(name)
+    }
+
+    fn is_empty(&self) -> bool {
+        Element::is_empty(&self.node)
+    }
+
+    fn is_root(&self) -> bool {
+        self.node.is_root()
+    }
+
+    fn add_element_unique_hashes(&self, filter: &mut BloomFilter) -> bool {
+        self.node.add_element_unique_hashes(filter)
+    }
+}
 
 #[derive(Clone)]
 struct DomNode {
@@ -152,10 +318,22 @@ impl DomNode {
         let matcher = Matcher::new(selector).map_err(|error| {
             Error::new_from_js_message("CSS selector", "DOMNode", format!("{error:?}"))
         })?;
-        Ok(self
-            .descendants_including_self()
-            .into_iter()
-            .filter(|node| node.reference().is_match(&matcher))
+        let root = self.reference();
+        let mut caches = SelectorCaches::default();
+        Ok(std::iter::once(root)
+            .chain(root.descendants_it())
+            .filter(|node| node.is_element())
+            .filter(|node| {
+                let scoped = ScopedElement {
+                    node: *node,
+                    receiver: root.id,
+                };
+                matcher.match_element_with_caches(&scoped, &mut caches)
+            })
+            .map(|node| Self {
+                document: Rc::clone(&self.document),
+                node_id: node.id,
+            })
             .collect())
     }
 
@@ -620,6 +798,50 @@ mod tests {
     use serde_json::json;
 
     use crate::runtime::PluginRuntime;
+
+    #[test]
+    fn selector_combinators_stay_inside_the_receiver() {
+        let mut plugin = PluginRuntime::load(
+            "dom-selector-scope",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.inspect = function () {
+                    const doc = domParser.parseFromString(
+                        '<aside></aside><section><p>One</p><p>Two</p></section><footer></footer>'
+                    );
+                    const section = doc.querySelector('body > section');
+                    const internal = section.querySelector('section > p + p');
+                    return {
+                        receiver: section.querySelector('section').tagName,
+                        ancestor: section.querySelector('body section') === null,
+                        descendant: section.querySelectorAll('body > section > p').length,
+                        sibling: section.querySelectorAll('aside + section, aside ~ section').length,
+                        nested: section.querySelectorAll(':is(body p, aside + section)').length,
+                        outsideHas: section.querySelector('section:has(+ footer)') === null,
+                        insideHas: section.querySelector('section:has(> p)').tagName,
+                        inside: internal.textContent,
+                        insideParent: internal.parentNode.tagName,
+                        originalParent: section.parentNode.tagName,
+                        document: doc.querySelectorAll('body > section > p').length
+                    };
+                };
+            "#,
+            &json!({}),
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        let result = plugin.call_source("inspect", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&result).unwrap(),
+            json!({
+                "receiver": "SECTION", "ancestor": true, "descendant": 0,
+                "sibling": 0, "nested": 0, "outsideHas": true, "insideHas": "SECTION",
+                "inside": "Two", "insideParent": "SECTION", "originalParent": "BODY",
+                "document": 2
+            })
+        );
+    }
 
     #[test]
     fn parses_first_party_style_markup_and_exposes_grayjay_domnode_api() {
