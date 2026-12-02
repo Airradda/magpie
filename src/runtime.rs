@@ -748,10 +748,18 @@ impl PluginRuntime {
     ) -> Result<PluginValue<'runtime>, PluginError> {
         self.require_enabled()?;
         let arguments = self.arguments(arguments)?;
+        let aliases = match method {
+            "getVideoDetails" => &["getContentDetails"][..],
+            "getContentDetails" => &["getVideoDetails"][..],
+            "getChannelVideos" => &["getChannelContents"][..],
+            "getChannelContents" => &["getChannelVideos"][..],
+            _ => &[][..],
+        };
         let value = self.invoke(
             &format!("source.{method}"),
             &self.host.source,
             method,
+            aliases,
             &arguments,
         )?;
         Ok(self.retained(value))
@@ -767,7 +775,7 @@ impl PluginRuntime {
         self.require_enabled()?;
         self.check_value(receiver)?;
         let arguments = self.arguments(arguments)?;
-        let value = self.invoke(method, &receiver.value, method, &arguments)?;
+        let value = self.invoke(method, &receiver.value, method, &[], &arguments)?;
         Ok(self.retained(value))
     }
 
@@ -874,6 +882,7 @@ impl PluginRuntime {
         operation: &str,
         receiver: &Persistent<Value<'static>>,
         arguments_method: &str,
+        aliases: &[&str],
         arguments: &[Persistent<Value<'static>>],
     ) -> Result<Persistent<Value<'static>>, PluginError> {
         self.host.context.with(|ctx| {
@@ -883,17 +892,26 @@ impl PluginRuntime {
             let receiver = Object::from_value(receiver).map_err(|error| {
                 Self::quickjs_error(&ctx, &self.host.plugin_id, operation, error)
             })?;
-            let function: Option<Function<'_>> =
-                receiver.get(arguments_method).map_err(|error| {
+            let mut function: Option<Function<'_>> = receiver.get(arguments_method).map_err(|error| {
                     Self::quickjs_error(&ctx, &self.host.plugin_id, operation, error)
                 })?;
+            if function.is_none() {
+                for alias in aliases {
+                    function = receiver.get(*alias).map_err(|error| {
+                        Self::quickjs_error(&ctx, &self.host.plugin_id, operation, error)
+                    })?;
+                    if function.is_some() {
+                        break;
+                    }
+                }
+            }
             let function = function.ok_or_else(|| PluginError::MissingMethod {
                 plugin_id: self.host.plugin_id.clone(),
                 method: arguments_method.to_owned(),
             })?;
 
             let mut call_arguments = Args::new(ctx.clone(), arguments.len());
-            call_arguments.this(receiver).map_err(|error| {
+            call_arguments.this(receiver.clone()).map_err(|error| {
                 Self::quickjs_error(&ctx, &self.host.plugin_id, operation, error)
             })?;
             for argument in arguments {
@@ -962,6 +980,41 @@ mod tests {
     use super::{
         HandleClock, HandlePolicy, MAX_RETIRED_HANDLES, PluginError, PluginRuntime, PluginState,
     };
+
+    #[test]
+    fn source_uses_legacy_grayjay_aliases_with_requested_name_precedence() {
+        let mut plugin = PluginRuntime::load(
+            "aliases",
+            r#"
+                source.enable = function () {};
+                source.disable = function () {};
+                source.getContentDetails = function (id) {
+                    return { name: "legacy-details", id: id, receiver: this === source };
+                };
+                source.getChannelVideos = function (id) {
+                    return { name: "current-channel", id: id, receiver: this === source };
+                };
+                source.getChannelContents = function (id) {
+                    return { name: "legacy-channel", id: id, receiver: this === source };
+                };
+            "#,
+            json!({}),
+        )
+        .expect("load alias fixture");
+        plugin.enable().expect("enable alias fixture");
+        let id = plugin.value_from_json(json!("id-1")).expect("argument");
+
+        let details = plugin.call_source("getVideoDetails", &[id]).expect("legacy detail alias");
+        assert_eq!(plugin.value_to_json(&details).expect("details JSON"), json!({
+            "name": "legacy-details", "id": "id-1", "receiver": true
+        }));
+        let channel = plugin.call_source("getChannelContents", &[id]).expect("exact legacy name");
+        assert_eq!(plugin.value_to_json(&channel).expect("channel JSON"), json!({
+            "name": "legacy-channel", "id": "id-1", "receiver": true
+        }));
+        let error = plugin.call_source("getContentDetails", &[]).expect_err("missing counterpart");
+        assert!(matches!(error, PluginError::JavaScript { .. }));
+    }
 
     #[derive(Clone)]
     struct ManualClock(Rc<Cell<Duration>>);
