@@ -47,6 +47,11 @@ and HTML serialization and whitespace normalization can differ at its margins.
 Foreign-content CDATA is currently parsed as ordinary text by `dom_query`, so
 `data` omits its payload. Distinguishing it from adjacent ordinary SVG/MathML
 text requires retaining CDATA provenance during parsing.
+
+The direct `dom_query` dependency remains pinned to 0.28.0. Version 0.30.0
+uses newer html5ever and selector versions and still merges adjacent text nodes;
+an upgrade alone does not preserve CDATA provenance. Upgrading requires a
+separate selector and parsing compatibility check against the Grayjay host.
 The focused fixtures cover real plugin-shaped nested links, entities, malformed
 list markup, selector queries, absent results and attributes, traversal, and a
 retained node across host calls and garbage collection, script data, preformatted/block text, empty/case-sensitive lookup inputs, and a 1500-level node-tree conversion. They do not establish
