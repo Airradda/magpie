@@ -168,8 +168,11 @@ const JAVASCRIPT_HELPERS: &str = r#"
                         init = init.replace(/^\?/, "");
                         const attributes = init.split("&");
                         for (let index = 0; index < attributes.length; index += 1) {
-                            const attribute = attributes[index].split("=");
-                            this.append(decodeURIComponent(attribute[0]), attribute.length > 1 ? decodeURIComponent(attribute[1]) : "");
+                            const attribute = attributes[index];
+                            const separator = attribute.indexOf("=");
+                            const name = separator < 0 ? attribute : attribute.slice(0, separator);
+                            const value = separator < 0 ? "" : attribute.slice(separator + 1);
+                            this.append(decodeURIComponent(name), decodeURIComponent(value));
                         }
                     }
                 } else if (init instanceof globalThis.URLSearchParams) {
@@ -424,6 +427,8 @@ mod tests {
                 .eval(
                     r#"
                 const params = new URLSearchParams("k=a&k=b&constructor=value&__proto__=safe");
+                const tokens = new URLSearchParams("token=YWJjZA==&expr=a=b=c&encoded=a%3Db&empty=&bare");
+                if (tokens.get("token") !== "YWJjZA==" || tokens.get("expr") !== "a=b=c" || tokens.get("encoded") !== "a=b" || tokens.get("empty") !== "" || tokens.get("bare") !== "") throw new Error("query value truncated");
                 const copied = new URLSearchParams(params);
                 params.delete("constructor");
                 JSON.stringify({
