@@ -4153,6 +4153,7 @@ dependencies = [
  "gpui-ce",
  "gpui-video-player",
  "gpui_ce_platform",
+ "md-5",
  "rquickjs",
  "rsa",
  "rusqlite",
