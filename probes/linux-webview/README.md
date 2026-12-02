@@ -65,3 +65,8 @@ Neither run proved child creation, navigation, JavaScript, cookies, resize, or
 shutdown behavior. Same-window Wayland embedding remains unsupported by this
 probe independently of the renderer failure. This is a partial integration spike,
 not completion of the Linux browser integration task.
+
+The dependency refresh inherited from the Utilities merge passed the locked
+example build and all 36 library tests. Rerunning the example on both display
+paths reproduced the GPU initialization failure above. Both exited with status
+1 before reaching WebKitGTK.
