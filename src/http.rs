@@ -251,7 +251,23 @@ impl CookieJars {
             .trim_end_matches('.')
             .to_ascii_lowercase();
         let jar = self.0.entry(domain.clone()).or_default();
-        if allow_new || jar.get_all().any(|old| old.name() == cookie.name()) {
+        let effective_path = cookie
+            .path()
+            .filter(|path| path.starts_with('/'))
+            .unwrap_or_else(|| {
+                // Match the native jar's default path for missing or invalid attributes.
+                match origin.path().rsplit_once('/') {
+                    Some((parent, _)) if !parent.is_empty() => parent,
+                    _ => "/",
+                }
+            });
+        if allow_new
+            || jar.get_all().any(|old| {
+                old.name() == cookie.name()
+                    && old.path() == Some(effective_path)
+                    && old.domain().is_none() == cookie.domain().is_none()
+            })
+        {
             // The native jar enforces Domain, host-only, Path, Secure and expiry.
             jar.add(cookie, origin.as_str());
         }
@@ -1321,12 +1337,15 @@ mod tests {
             &[(
                 "set-cookie".into(),
                 vec![
-                    "kept=new; Secure; Path=/private".into(),
+                    "kept=new; Secure".into(),
+                    "kept=broad; Path=/".into(),
+                    "kept=domain; Domain=example.test; Path=/private".into(),
                     "ignored=1; Path=/".into(),
                 ],
             )]
             .into(),
         );
+        assert_eq!(cookie_headers(&worker, &state, "https://example.test/"), "");
         let mut cloned = state.clone();
         assert_eq!(
             cookie_headers(&worker, &cloned, "https://example.test/private/p"),
