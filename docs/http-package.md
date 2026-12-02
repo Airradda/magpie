@@ -19,8 +19,10 @@ let runtime = PluginRuntime::load_with_packages(
 
 The host supplies `allow_urls`, authenticated headers, and authenticated cookies.
 The package never exposes stored credentials directly to JavaScript. It only
-adds domain-matching credentials to requests made through the authenticated
-client, selected by the `useAuth` argument or `http.newClient(true)`.
+adds domain-matching credentials to HTTPS requests made through the authenticated
+client, selected by the `useAuth` argument or `http.newClient(true)`. This rule
+applies to the initial request and every redirect hop. Ordinary response cookies
+follow the cookie jar's scope and Secure rules.
 
 ## Supported API
 

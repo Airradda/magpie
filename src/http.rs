@@ -226,9 +226,9 @@ impl CookieJars {
             };
             for (name, value) in cookies {
                 let header = if domain.starts_with('.') {
-                    format!("{name}={value}; Domain={host}; Path=/")
+                    format!("{name}={value}; Domain={host}; Path=/; Secure")
                 } else {
-                    format!("{name}={value}; Path=/")
+                    format!("{name}={value}; Path=/; Secure")
                 };
                 jars.add(&header, &origin, true);
             }
@@ -572,7 +572,7 @@ impl HttpWorker {
         headers: &mut BTreeMap<String, String>,
     ) {
         let host = url.host_str().unwrap_or_default();
-        if state.use_auth {
+        if state.use_auth && url.scheme() == "https" {
             for (domain, values) in &self.options.authentication.headers {
                 if domain_matches(host, domain) {
                     for (name, value) in values {
@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn quickjs_http_uses_host_auth_cookies_headers_and_binary_responses() {
+    fn quickjs_http_withholds_host_credentials_on_plaintext_requests() {
         let (base, server) = fixture_server(6);
         let package = package();
         let mut runtime = load(&package);
@@ -1057,17 +1057,14 @@ mod tests {
         );
 
         let seen = server.join().expect("fixture server joined");
-        assert!(seen[0].headers.contains("authorization: bearer host-token"));
-        assert!(seen[0].headers.contains("cookie: auth=host-cookie"));
+        for request in &seen {
+            assert!(!request.headers.contains("authorization:"));
+            assert!(!request.headers.contains("auth=host-cookie"));
+        }
         assert!(seen[0].headers.contains("x-plugin: fixture"));
         assert_eq!(seen[2].body, vec![1, 2, 3]);
-        assert!(seen[3].headers.contains("authorization: bearer host-token"));
         assert!(seen[5].headers.contains("x-client: separate"));
-        assert!(
-            seen[5]
-                .headers
-                .contains("cookie: auth=host-cookie; session=updated")
-        );
+        assert!(seen[5].headers.contains("cookie: session=updated"));
     }
 
     #[test]
@@ -1115,6 +1112,42 @@ mod tests {
         let mut headers = std::collections::BTreeMap::new();
         worker.apply_host_credentials(state, &url::Url::parse(url).unwrap(), &mut headers);
         super::header_value(&headers, "cookie").unwrap_or_default()
+    }
+
+    #[test]
+    fn matching_https_requests_receive_captured_headers_and_secure_cookies() {
+        let mut options = HttpOptions::new(["example.test", ".example.test"]);
+        options.authentication.headers.insert(
+            ".example.test".into(),
+            [("Authorization".into(), "Bearer fixture".into())].into(),
+        );
+        options.authentication.cookies = [
+            (
+                "example.test".into(),
+                [("host".into(), "fixture".into())].into(),
+            ),
+            (
+                ".example.test".into(),
+                [("domain".into(), "fixture".into())].into(),
+            ),
+        ]
+        .into();
+        let worker = super::HttpWorker::new(options.clone(), wreq::Client::new());
+        let state = super::ClientState::new(true, &options).clone();
+        let mut headers = std::collections::BTreeMap::new();
+        let url = url::Url::parse("https://sub.example.test/").unwrap();
+        worker.apply_host_credentials(&state, &url, &mut headers);
+        assert_eq!(
+            super::header_value(&headers, "authorization").as_deref(),
+            Some("Bearer fixture")
+        );
+        assert_eq!(
+            super::header_value(&headers, "cookie").as_deref(),
+            Some("domain=fixture")
+        );
+        assert!(cookie_headers(&worker, &state, "https://example.test/").contains("host=fixture"));
+        assert!(cookie_headers(&worker, &state, "http://example.test/").is_empty());
+        assert!(cookie_headers(&worker, &state, "http://sub.example.test/").is_empty());
     }
 
     #[test]
@@ -1215,12 +1248,10 @@ mod tests {
             !seen[3].headers.contains("cookie:"),
             "clearOtherCookies clears public cookies"
         );
-        assert!(seen[5].headers.contains("auth=host-cookie"));
         assert!(
             seen[5].headers.contains("session=updated"),
             "authenticated response cookies belong to the current jar"
         );
-        assert!(seen[6].headers.contains("auth=host-cookie"));
         assert!(
             !seen[6].headers.contains("session=updated"),
             "resetAuthCookies restores host credentials"
