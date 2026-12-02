@@ -51,6 +51,7 @@ rusqlite = "0.40"
 # Plugin verification / hashing
 rsa = { version = "0.9", features = ["sha2"] }
 sha2 = "0.10"
+md-5 = "0.10"
 base64 = "0.22"
 
 # Diagnostics / errors
