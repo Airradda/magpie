@@ -2,5 +2,6 @@
 
 pub mod browser;
 mod domparser;
+pub mod http;
 pub mod runtime;
 pub mod utilities;

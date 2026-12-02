@@ -41,6 +41,16 @@ pub trait HandleClock {
     fn now(&self) -> Duration;
 }
 
+/// Installs a host package into a plugin's QuickJS global object before its
+/// script runs.
+///
+/// Packages own their own native state. They must not retain QuickJS values
+/// after [`Self::install`] returns.
+pub trait PluginPackage {
+    /// Install package globals in the plugin context.
+    fn install<'js>(&self, ctx: &Ctx<'js>) -> Result<(), QuickJsError>;
+}
+
 #[derive(Debug)]
 struct MonotonicHandleClock {
     started_at: Instant,
@@ -340,12 +350,27 @@ impl PluginRuntime {
         script: &str,
         config: &JsonValue,
     ) -> Result<Self, PluginError> {
-        Self::load_with_handle_policy(
+        Self::load_with_packages(plugin_id, script, config, &[])
+    }
+
+    /// Create a plugin runtime after installing the supplied host packages.
+    ///
+    /// Packages are installed before the plugin script, matching Grayjay's
+    /// package globals. The ordinary [`Self::load`] path installs no packages
+    /// and keeps its existing behavior.
+    pub fn load_with_packages(
+        plugin_id: impl Into<String>,
+        script: &str,
+        config: &JsonValue,
+        packages: &[&dyn PluginPackage],
+    ) -> Result<Self, PluginError> {
+        Self::load_with_handle_policy_and_packages(
             plugin_id,
             script,
             config,
             HandlePolicy::default(),
             MonotonicHandleClock::default(),
+            packages,
         )
     }
 
@@ -392,6 +417,26 @@ impl PluginRuntime {
         )
     }
 
+    /// Create a plugin runtime with an explicit handle policy and host packages.
+    pub fn load_with_handle_policy_and_packages(
+        plugin_id: impl Into<String>,
+        script: &str,
+        config: &JsonValue,
+        handle_policy: HandlePolicy,
+        handle_clock: impl HandleClock + 'static,
+        packages: &[&dyn PluginPackage],
+    ) -> Result<Self, PluginError> {
+        Self::load_internal(
+            plugin_id,
+            script,
+            config,
+            handle_policy,
+            handle_clock,
+            Rc::new(DiscardPluginLogSink),
+            packages,
+        )
+    }
+
     /// Create a plugin runtime with explicit handle and logging policies.
     ///
     /// The sink is retained only by callbacks in this plugin's QuickJS context.
@@ -403,6 +448,26 @@ impl PluginRuntime {
         handle_policy: HandlePolicy,
         handle_clock: impl HandleClock + 'static,
         log_sink: Rc<dyn PluginLogSink>,
+    ) -> Result<Self, PluginError> {
+        Self::load_internal(
+            plugin_id,
+            script,
+            config,
+            handle_policy,
+            handle_clock,
+            log_sink,
+            &[],
+        )
+    }
+
+    fn load_internal(
+        plugin_id: impl Into<String>,
+        script: &str,
+        config: &JsonValue,
+        handle_policy: HandlePolicy,
+        handle_clock: impl HandleClock + 'static,
+        log_sink: Rc<dyn PluginLogSink>,
+        packages: &[&dyn PluginPackage],
     ) -> Result<Self, PluginError> {
         let plugin_id = plugin_id.into();
         if handle_policy.idle_timeout.is_zero() {
@@ -440,6 +505,9 @@ impl PluginRuntime {
                 globals.set("source", source)?;
                 globals.set("config", config.clone())?;
                 domparser::install(&ctx)?;
+                for package in packages {
+                    package.install(&ctx)?;
+                }
                 ctx.eval::<(), _>(script)?;
 
                 let source: Value<'_> = globals.get("source")?;
