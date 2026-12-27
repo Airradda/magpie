@@ -20,11 +20,7 @@ the probe rejects its handle before GTK initialization. Renderer failure can
 stop the probe before it reaches that check.
 
 ```nu
-let worktree = (pwd)
-let cargo_home = "/tmp/magpie-runtime-review-cargo"
-with-env { CARGO_HOME: $cargo_home } {
-  nix develop --option eval-cache false $worktree --command env NIX_CFLAGS_COMPILE= NIX_LDFLAGS= cargo run --manifest-path $"($worktree)/Cargo.toml" --example linux_webview_probe
-}
+nix develop --option eval-cache false . --command env NIX_CFLAGS_COMPILE= NIX_LDFLAGS= cargo run --locked --example linux_webview_probe
 ```
 
 For the X11/XWayland child path, remove `WAYLAND_DISPLAY` only for this probe so
@@ -32,11 +28,7 @@ CE picks the existing `DISPLAY` server, and set GTK to X11 for this process.
 Do not use this as a Wayland test.
 
 ```nu
-let worktree = (pwd)
-let cargo_home = "/tmp/magpie-runtime-review-cargo"
-with-env { CARGO_HOME: $cargo_home } {
-  nix develop --option eval-cache false $worktree --command env -u WAYLAND_DISPLAY GDK_BACKEND=x11 NIX_CFLAGS_COMPILE= NIX_LDFLAGS= cargo run --manifest-path $"($worktree)/Cargo.toml" --example linux_webview_probe
-}
+nix develop --option eval-cache false . --command env -u WAYLAND_DISPLAY GDK_BACKEND=x11 NIX_CFLAGS_COMPILE= NIX_LDFLAGS= cargo run --locked --example linux_webview_probe
 ```
 
 This is not an application browser backend. It captures the X11 private adapter
