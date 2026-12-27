@@ -136,3 +136,5 @@ versions and Git revision pins remain unchanged.
 - Grayjay [`JSHttpClient.kt`](https://gitlab.futo.org/videostreaming/grayjay/-/blob/1c3cb176a6748204da1499d35fbda57032afe742/app/src/main/java/com/futo/platformplayer/api/media/platforms/js/internal/JSHttpClient.kt)
 - Grayjay [`packageHttp.md`](https://gitlab.futo.org/videostreaming/grayjay/-/blob/1c3cb176a6748204da1499d35fbda57032afe742/docs/packages/packageHttp.md)
 - First-party YouTube fixture [`source.js`](https://gitlab.futo.org/videostreaming/grayjay/-/blob/1c3cb176a6748204da1499d35fbda57032afe742/app/src/main/assets/scripts/source.js), which calls `http.POST(url, body, headers, false, true)` for a binary license response.
+
+See [Media requests](media-requests.md) for the host API that applies retained source modifiers to bounded media GETs.

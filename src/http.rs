@@ -24,6 +24,8 @@ use wreq::{Client, Method};
 
 use crate::runtime::PluginPackage;
 
+pub mod media;
+
 /// Explicit per-plugin HTTP settings supplied by the application host.
 ///
 /// An empty `allow_urls` list denies every network request. The application
@@ -210,6 +212,10 @@ impl HttpBridge {
     fn call(&self, input: &str) -> Result<WorkerReply, String> {
         let input = serde_json::from_str(input)
             .map_err(|error| format!("invalid Http bridge request: {error}"))?;
+        self.invoke(input)
+    }
+
+    fn invoke(&self, input: JsonValue) -> Result<WorkerReply, String> {
         let (reply, response) = mpsc::channel();
         self.sender
             .send(WorkerCall::Invoke { input, reply })
@@ -935,6 +941,157 @@ mod tests {
 
     use super::{HttpAuthentication, HttpOptions, HttpPackage};
     use crate::runtime::PluginRuntime;
+    #[test]
+    fn media_modifier_survives_gc_and_rewrites_each_resource() {
+        let (base, server) = fixture_server(5);
+        let mut runtime = PluginRuntime::load(
+            "media",
+            r#"
+            source.enable = source.disable = () => {};
+            class Stream extends HLSSource {
+                getRequestModifier() {
+                    return new class extends RequestModifier {
+                        count = 0;
+                        modifyRequest(url, headers) {
+                            headers["X-Sequence"] = String(++this.count);
+                            if (headers.Range) {
+                                headers["X-Range"] = headers.Range;
+                                delete headers.Range;
+                            }
+                            return {url: url.replace("/original/", "/"), headers};
+                        }
+                    };
+                }
+            }
+            source.stream = () => new Stream({url:"fixture"});
+        "#,
+            &json!({}),
+        )
+        .unwrap();
+        runtime.enable().unwrap();
+        let package = HttpPackage::new("media", HttpOptions::new(["127.0.0.1"])).unwrap();
+        let media = package
+            .media_session(&runtime, &runtime.call_source("stream", &[]).unwrap())
+            .unwrap();
+        let paths = [
+            "playlist.m3u8",
+            "segment.ts",
+            "captions.vtt",
+            "binary",
+            "download",
+        ];
+        for path in paths {
+            runtime.collect_garbage();
+            let response = media
+                .get(
+                    &format!("{base}/original/{path}"),
+                    (path == "download").then_some("bytes=4-7"),
+                )
+                .unwrap();
+            assert_eq!(response.url, format!("{base}/{path}"));
+            assert_eq!(response.status, 200);
+            if path == "binary" {
+                assert_eq!(response.body, [0, 127, 255]);
+            }
+        }
+        drop(media);
+        runtime.disable().unwrap();
+        runtime.unload().unwrap();
+        let seen = server.join().unwrap();
+        for (i, request) in seen.iter().enumerate() {
+            assert_eq!(request.target, format!("/{}", paths[i]));
+            assert!(request.headers.contains(&format!("x-sequence: {}", i + 1)));
+        }
+        assert!(seen[4].headers.contains("x-range: bytes=4-7"));
+        assert!(!seen[4].headers.contains("\r\nrange:"));
+    }
+
+    #[test]
+    fn unmodified_media_preserves_partial_content_and_enforces_redirects() {
+        let (base, server) = fixture_server(2);
+        let mut runtime = PluginRuntime::load(
+            "media",
+            "source.enable = () => {}; source.stream = () => new VideoUrlSource({});",
+            &json!({}),
+        )
+        .unwrap();
+        runtime.enable().unwrap();
+        let package = HttpPackage::new("media", HttpOptions::new(["127.0.0.1"])).unwrap();
+        let media = package
+            .media_session(&runtime, &runtime.call_source("stream", &[]).unwrap())
+            .unwrap();
+        let response = media
+            .get(&format!("{base}/partial"), Some("bytes=4-6"))
+            .unwrap();
+        assert_eq!(response.status, 206);
+        assert_eq!(response.headers["content-range"], ["bytes 4-6/10"]);
+        assert!(!response.headers.contains_key("set-cookie"));
+        assert_eq!(response.body, b"456");
+        let denied = media
+            .get(&format!("{base}/redirect-denied"), None)
+            .unwrap_err();
+        assert!(denied.to_string().contains("allowUrls"));
+        let seen = server.join().unwrap();
+        assert!(seen[0].headers.contains("range: bytes=4-6"));
+    }
+
+    #[test]
+    fn media_rejects_cross_plugin_values_and_unsafe_rewrites() {
+        use super::media::MediaError;
+        let mut runtime = PluginRuntime::load(
+            "media",
+            r#"
+            source.enable = () => {};
+            source.stream = () => new VideoUrlSource({requestModifier: {
+                modifyRequest(url, headers) {
+                    if (url.endsWith("foreign")) return {url:"https://other.invalid/", headers};
+                    if (url.endsWith("downgrade")) return {url:"http://example.invalid/", headers};
+                    if (url.endsWith("host")) return {url, headers:{HOST:"other.invalid"}};
+                    if (url.endsWith("invalid")) return {headers};
+                    throw new Error("modifier failed");
+                }
+            }});
+        "#,
+            &json!({}),
+        )
+        .unwrap();
+        runtime.enable().unwrap();
+        let source = runtime.call_source("stream", &[]).unwrap();
+        let package = HttpPackage::new("media", HttpOptions::new(["example.invalid"])).unwrap();
+        let other = HttpPackage::new("other", HttpOptions::new(["example.invalid"])).unwrap();
+        assert!(matches!(
+            other.media_session(&runtime, &source),
+            Err(MediaError::WrongOwner)
+        ));
+        let mut another =
+            PluginRuntime::load("media", "source.enable = () => {};", &json!({})).unwrap();
+        another.enable().unwrap();
+        assert!(matches!(
+            package.media_session(&another, &source),
+            Err(MediaError::Plugin(
+                crate::runtime::PluginError::WrongRuntime { .. }
+            ))
+        ));
+        let media = package.media_session(&runtime, &source).unwrap();
+        for url in [
+            "https://other.invalid/",
+            "https://example.invalid/foreign",
+            "https://example.invalid/downgrade",
+            "https://user@example.invalid/",
+        ] {
+            assert!(matches!(media.get(url, None), Err(MediaError::Denied)));
+        }
+        for path in ["host", "invalid"] {
+            assert!(matches!(
+                media.get(&format!("https://example.invalid/{path}"), None),
+                Err(MediaError::InvalidModifier)
+            ));
+        }
+        assert!(matches!(
+            media.get("https://example.invalid/throw", None),
+            Err(MediaError::Plugin(_))
+        ));
+    }
 
     #[test]
     fn secure_cookies_resist_related_domain_overlays_and_survive_snapshots() {
@@ -1021,6 +1178,7 @@ mod tests {
                     "/text" => b"HTTP/1.1 200 OK\r\nX-Result: text\r\nX-Result: second\r\nSet-Cookie: session=updated; Domain=127.0.0.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
                     "/latin1" => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=windows-1252\r\nContent-Length: 4\r\nConnection: close\r\n\r\ncaf\xe9".to_vec(),
                     "/missing" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno".to_vec(),
+                    "/partial" => b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-6/10\r\nContent-Length: 3\r\nSet-Cookie: private=value\r\nConnection: close\r\n\r\n456".to_vec(),
                     "/large" => {
                         let mut bytes=b"HTTP/1.1 200 OK\r\nContent-Length: 4194304\r\nConnection: close\r\n\r\n".to_vec();
                         bytes.extend((0..4194304).map(|i|i as u8));
