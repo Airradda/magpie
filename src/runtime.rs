@@ -47,8 +47,8 @@ pub trait HandleClock {
 /// Packages own their own native state. They must not retain QuickJS values
 /// after [`Self::install`] returns.
 pub trait PluginPackage {
-    /// Install package globals in the plugin context.
-    fn install<'js>(&self, ctx: &Ctx<'js>) -> Result<(), QuickJsError>;
+    /// Install package globals for the host-supplied plugin identity.
+    fn install<'js>(&self, plugin_id: &str, ctx: &Ctx<'js>) -> Result<(), QuickJsError>;
 }
 
 #[derive(Debug)]
@@ -509,7 +509,7 @@ impl PluginRuntime {
                 globals.set("config", config.clone())?;
                 domparser::install(&ctx)?;
                 for package in packages {
-                    package.install(&ctx)?;
+                    package.install(&plugin_id, &ctx)?;
                 }
                 ctx.eval::<(), _>(script)?;
 
@@ -1413,6 +1413,25 @@ mod tests {
                 .contains("plugin throws failed while source.enable: cannot enable")
         );
         assert_eq!(plugin.state(), PluginState::Loaded);
+    }
+
+    #[test]
+    fn settings_and_globals_are_private_to_each_runtime() {
+        let script = r#"
+            source.enable = function (_, settings) { globalThis.privateSetting = settings.secret; };
+            source.read = function () { return globalThis.privateSetting; };
+        "#;
+        let mut left = PluginRuntime::load("left", script, &json!({})).unwrap();
+        let mut right = PluginRuntime::load("right", script, &json!({})).unwrap();
+        left.enable_with_state(&json!({"secret": "left"}), None)
+            .unwrap();
+        right
+            .enable_with_state(&json!({"secret": "right"}), None)
+            .unwrap();
+        let value = left.call_source("read", &[]).unwrap();
+        assert_eq!(left.value_to_json(&value).unwrap(), json!("left"));
+        let value = right.call_source("read", &[]).unwrap();
+        assert_eq!(right.value_to_json(&value).unwrap(), json!("right"));
     }
 
     #[test]
