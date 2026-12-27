@@ -43,11 +43,6 @@
           libxkbcommon
           wayland
           xkeyboard_config
-          xorg.libX11
-          xorg.libXcursor
-          xorg.libXi
-          xorg.libXrandr
-          xorg.libxcb
           vulkan-loader
 
           # Media / hardware decode support
@@ -91,7 +86,7 @@
             exec cargo run -- "$@"
           '';
         };
-      in {
+      in rec {
         apps.default = {
           type = "app";
           program = "${magpieApp}/bin/magpie";
@@ -101,6 +96,15 @@
           type = "app";
           program = "${magpieApp}/bin/magpie";
         };
+
+        # Keep the CPU Vulkan and EGL drivers on the shell's glibc for smoke tests.
+        devShells.software = devShells.default.overrideAttrs (_: {
+          VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
+          __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+          LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";
+          LIBGL_ALWAYS_SOFTWARE = "1";
+          EGL_PLATFORM = "wayland";
+        });
 
         devShells.default = pkgs.mkShell {
           packages = [

@@ -1,20 +1,15 @@
 # Browser backend
 
-Magpie's browser direction is separate from GPUI CE. The root pins `wry` 0.57.0 with its Linux `os-webview` and `x11` features. It is not the old Longbridge `gpui-wry` wrapper and does not provide a running embedded WebView.
+Linux targets native Wayland. Magpie uses [GPUI CE’s single-backend fix](https://github.com/gpui-ce/gpui-ce/pull/379) and enables only the Wayland backend in CE. Wry uses its `os-webview` feature without X11.
 
-On Linux, Wry resolves GTK3, WebKitGTK 4.1, JavaScriptCore, and libsoup3 bindings. The Nix flake provides those native libraries. The nested CE stack probe checks that package graph, while the root application's locked check and test compile the direct Wry dependency. Neither check opens a WebView.
+The [`BrowserSession` trait](../src/browser/mod.rs) defines the backend-independent API for one plugin profile. A production adapter still needs to enforce profile ownership, report capabilities and release the native view on close.
 
-`BrowserSession` is a future public browser-domain API. It and the JavaScript host must not expose CE `Window`, `Entity`, `Context`, or element types. A private native adapter may obtain `raw-window-handle` 0.6 window and display handles from CE for an X11 integration. That private bridge does not make Wry a CE element.
+The [Linux probe](../probes/linux-webview/README.md) creates two top-level windows. CE owns the application window and drives GLib iterations from its foreground executor. A separate GTK window hosts Wry through [`build_gtk`](https://github.com/tauri-apps/wry/blob/wry-v0.57.0/src/lib.rs#L2028-L2067). CE does not expose a GTK container for same-window composition.
 
-Wry's Wayland path needs a GTK container through `WebViewBuilderExtUnix::build_gtk` and a live GLib event loop. CE does not publish either. The first adapter spike may own an adapter window and the GTK/GLib lifecycle, but Wayland integration and in-window composition remain unproven.
+Do not implement `BrowserSession::cookies` with Wry's synchronous Linux cookie helpers. Their 0.57.0 implementation drives `gtk::main_iteration()` until a channel reply arrives ([source](https://github.com/tauri-apps/wry/blob/wry-v0.57.0/src/webkitgtk/mod.rs#L1120-L1170)). The probe instead uses WebKitGTK's asynchronous `CookieManager::cookies(uri, ...)`, so a later adapter can honor `CookieUrlFiltering` without a nested UI loop or an unfiltered jar fallback.
 
-The normal and development dependency audit has one compatible CE family. `zed-xim` is a transitive X11 input helper of `gpui_ce_linux`, not a retained Zed UI dependency. `zed-font-kit` is present only through target-gated `gpui_ce_macos` resolution and does not compile in the Linux graph.
+## Remaining work
 
-## Still to prove
-
-- `BrowserSession` ownership and UI-thread lifecycle.
-- Navigation, JavaScript evaluation, cookie persistence, profiles, and per-plugin data directories.
-- Request and subresource observation. Wry's navigation callback does not establish Grayjay's `headersToFind` contract.
-- Wayland behavior, GTK/GLib event-loop integration, and any path to CE composition.
-
-Hardware-backed playback is outside this work. Nothing here proves a WebView, hardware decode, video rendering, or plugin compatibility. See [docs/ce-stack.md](ce-stack.md) for pins and probe evidence.
+- Deliver asynchronous WebKitGTK results through the synchronous `BrowserSession` methods without blocking the UI thread.
+- Validate plugin-specific profile directories, cookie persistence and request headers for subresources.
+- Prove browser lifetime and shutdown in a production adapter. The probe only exercises local fixtures.
