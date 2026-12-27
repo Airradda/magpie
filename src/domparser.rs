@@ -267,6 +267,19 @@ struct ParsedDocument {
 impl DomNode {
     fn root(html: String) -> Self {
         let (dom, cdata) = cdata::parse(html);
+        // html5ever stores template children in detached fragments. Move them
+        // once, keeping node IDs (including CDATA spans) and parent links intact.
+        let mut pending = vec![dom.root()];
+        while let Some(node) = pending.pop() {
+            let fragment = node.element_ref().and_then(|el| el.template_contents);
+            if let Some(id) = fragment {
+                for child in NodeRef::new(id, &dom.tree).children() {
+                    child.remove_from_parent();
+                    node.append_child(&child.id);
+                }
+            }
+            pending.extend(node.children_it(false));
+        }
         let node_id = dom.root().id;
         let document = Rc::new(ParsedDocument { dom, cdata });
         Self { document, node_id }
@@ -918,6 +931,35 @@ mod tests {
     use serde_json::json;
 
     use crate::runtime::PluginRuntime;
+
+    #[test]
+    fn template_contents_share_the_normal_element_tree() {
+        let mut plugin = PluginRuntime::load("templates", r#"
+            source.enable = () => {};
+            source.inspect = () => {
+                const doc = domParser.parseFromString('<main><template><a href="/watch">Video</a><template><b>Next</b></template></template></main>');
+                const node = doc.querySelector('template');
+                return [node.innerHTML, node.outerHTML, node.childNodes.length,
+                    node.querySelector('a').parentElement.tagName, doc.querySelectorAll('template b').length,
+                    node.toNodeTree().children[1].children[0].value, node.querySelector('a').getAttribute('href')];
+            };
+        "#,&json!({})).unwrap();
+        plugin.enable().unwrap();
+        let value = plugin.call_source("inspect", &[]).unwrap();
+        let contents = r#"<a href="/watch">Video</a><template><b>Next</b></template>"#;
+        assert_eq!(
+            plugin.value_to_json(&value).unwrap(),
+            json!([
+                contents,
+                format!("<template>{contents}</template>"),
+                2,
+                "TEMPLATE",
+                1,
+                "Next",
+                "/watch"
+            ])
+        );
+    }
 
     #[test]
     fn contains_and_name_queries_match_normalized_unicode_text() {

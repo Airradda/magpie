@@ -12,6 +12,10 @@ and the older [YouTube declaration](https://github.com/futo-org/grayjay-plugin-y
 provide the surrounding executable and plugin contract. The YouTube fixture
 uses the package declaration rather than treating a browser DOM as available.
 
+HTML template contents participate in the element tree. Selectors, parent
+and child traversal, HTML serialization and `toNodeTree()` see the same
+children, including nested templates.
+
 ## Supported package API
 
 `domParser.parseFromString(html)` returns a `DOMNode`. Parsing follows HTML5
