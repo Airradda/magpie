@@ -72,8 +72,9 @@ the byte limit checked before each append. Client `setTimeout` can reduce the
 host timeout, but cannot disable it or exceed it. A client timeout of zero uses
 the host limit. Host timeouts and response limits must be nonzero.
 
-Native cookie jars enforce Domain, host-only matching, Path, Secure, and expiry.
-They reject cookies for unrelated domains. Copying authenticated clients keeps
+Each client has one native jar covering all domains. This lets the jar reject
+insecure cookies that would shadow Secure cookies on related domains. The jar
+also enforces Domain, host-only matching, Path and expiry. Copying authenticated clients keeps
 cookie scope and absolute expiry deadlines. Host-supplied authentication cookie
 keys are exact hosts, or leading-dot domains for subdomain access. Cookie state
 belongs to each runtime installation.
