@@ -112,6 +112,9 @@ pub enum PluginState {
 /// Errors from loading or calling a plugin.
 #[derive(Debug, Error)]
 pub enum PluginError {
+    #[error("plugin {plugin_id} requires the dedicated lifecycle API for {method}")]
+    LifecycleMethod { plugin_id: String, method: String },
+
     #[error("plugin {plugin_id} is already enabled")]
     AlreadyEnabled { plugin_id: String },
 
@@ -756,6 +759,12 @@ impl PluginRuntime {
     ) -> Result<PluginValue<'runtime>, PluginError> {
         self.require_enabled()?;
         let arguments = self.arguments(arguments)?;
+        if matches!(method, "enable" | "disable") {
+            return Err(PluginError::LifecycleMethod {
+                plugin_id: self.host.plugin_id.clone(),
+                method: method.to_owned(),
+            });
+        }
         let alias = match method {
             "getVideoDetails" => Some("getContentDetails"),
             "getContentDetails" => Some("getVideoDetails"),
@@ -1159,6 +1168,36 @@ mod tests {
                 .value_to_json(&description)
                 .expect("serialize result"),
             json!({ "utility": "undefined", "bridgeLog": "function", "encoded": null })
+        );
+    }
+
+    #[test]
+    fn generic_dispatch_cannot_change_lifecycle() {
+        let mut plugin = PluginRuntime::load(
+            "lifecycle",
+            r#"
+            let events = [];
+            source.enable = () => events.push("enabled");
+            source.disable = () => events.push("disabled");
+            source.events = () => events;
+        "#,
+            &json!({}),
+        )
+        .unwrap();
+        plugin.enable().unwrap();
+        for method in ["disable", "enable"] {
+            assert!(matches!(
+                plugin.call_source(method, &[]),
+                Err(PluginError::LifecycleMethod { .. })
+            ));
+            assert_eq!(plugin.state(), PluginState::Enabled);
+        }
+        plugin.disable().unwrap();
+        plugin.enable().unwrap();
+        let events = plugin.call_source("events", &[]).unwrap();
+        assert_eq!(
+            plugin.value_to_json(&events).unwrap(),
+            json!(["enabled", "disabled", "enabled"])
         );
     }
 

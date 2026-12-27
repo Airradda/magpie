@@ -122,7 +122,18 @@ fn bytes_from_js(value: Value<'_>) -> Result<Vec<u8>> {
     }
     let array = Array::from_value(value)
         .map_err(|_| Error::new_from_js("value", "byte array or Uint8Array"))?;
-    array.iter::<u8>().collect()
+    // Array::iter assumes QuickJS stored the length as an immediate signed integer.
+    let length: u32 = array.as_object().get("length")?;
+    if length > i32::MAX as u32 {
+        return Err(Error::new_from_js_message(
+            "Array",
+            "bytes",
+            "array length is too large",
+        ));
+    }
+    (0..length as usize)
+        .map(|index| array.get::<u8>(index))
+        .collect()
 }
 
 // This is a deliberately narrow adaptation of the URL and base64 helpers in
@@ -297,6 +308,20 @@ mod tests {
             install_utility(&ctx, &globals).expect("install utility package");
             callback(ctx)
         })
+    }
+
+    #[test]
+    fn rejects_oversized_sparse_arrays_without_poisoning_the_runtime() {
+        with_utilities(|ctx| {
+            let caught: bool = ctx
+                .eval("try { utility.toBase64(new Array(2 ** 31)); false } catch (e) { true }")
+                .unwrap();
+            assert!(caught);
+            assert_eq!(
+                ctx.eval::<String, _>("utility.toBase64([65])").unwrap(),
+                "QQ"
+            );
+        });
     }
 
     #[test]
