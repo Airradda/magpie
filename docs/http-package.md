@@ -7,8 +7,13 @@ no `http` global. Each installation starts a private worker and cookie/client
 state. Reusing a package configuration across runtimes does not share mutable
 state. Worker startup errors fail plugin loading.
 
+Bind each HTTP package to a nonblank, host-assigned plugin ID. The host must
+associate the correct credentials and permissions with that ID. The runtime
+rejects a mismatched ID before running the script, even if the script config
+claims the package owner’s ID. Native WebView isolation is a separate concern.
+
 ```rust
-let package = HttpPackage::new(HttpOptions::new(["example.com"]))?;
+let package = HttpPackage::new("example", HttpOptions::new(["example.com"]))?;
 let runtime = PluginRuntime::load_with_packages(
     "example",
     script,

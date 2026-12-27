@@ -75,22 +75,35 @@ pub struct HttpAuthentication {
 #[derive(Clone)]
 pub struct HttpPackage {
     options: HttpOptions,
+    plugin_id: String,
 }
 
 impl HttpPackage {
     /// Validate package settings. Each runtime installation starts a private worker.
-    pub fn new(options: HttpOptions) -> Result<Self, HttpError> {
+    pub fn new(plugin_id: impl Into<String>, options: HttpOptions) -> Result<Self, HttpError> {
+        let plugin_id = plugin_id.into();
+        if plugin_id.trim().is_empty() {
+            return Err(HttpError::InvalidOptions(
+                "HTTP package needs a plugin ID".into(),
+            ));
+        }
         if options.request_timeout.is_zero() || options.max_response_bytes == 0 {
             return Err(HttpError::InvalidOptions(
                 "HTTP timeout and response limit must be nonzero".to_owned(),
             ));
         }
-        Ok(Self { options })
+        Ok(Self { options, plugin_id })
     }
 }
 
 impl PluginPackage for HttpPackage {
-    fn install<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+    fn install<'js>(&self, plugin_id: &str, ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+        if plugin_id != self.plugin_id {
+            return Err(Exception::throw_message(
+                ctx,
+                "HTTP package belongs to another plugin",
+            ));
+        }
         let bridge = Arc::new(
             HttpBridge::start(self.options.clone())
                 .map_err(|error| Exception::throw_message(ctx, &error.to_string()))?,
@@ -1070,7 +1083,7 @@ mod tests {
             )]
             .into(),
         };
-        HttpPackage::new(options).expect("start HTTP package")
+        HttpPackage::new("http-fixture", options).expect("start HTTP package")
     }
 
     const SCRIPT: &str = r#"
@@ -1154,7 +1167,7 @@ mod tests {
     #[test]
     fn large_binary_response_is_a_native_typed_array() {
         let (base, server) = fixture_server(1);
-        let mut runtime=PluginRuntime::load_with_packages("binary",r#"
+        let mut runtime=PluginRuntime::load_with_packages("http-fixture",r#"
             source.enable = () => {};
             source.fetch = url => {
                 const result=http.GET(url,{},false,true);
@@ -1333,12 +1346,34 @@ mod tests {
     }
 
     #[test]
-    fn reusing_a_package_configuration_does_not_share_cookies_between_runtimes() {
+    fn rejects_another_plugins_http_package_before_running_its_script() {
+        assert!(HttpPackage::new(" ", HttpOptions::new(["example.invalid"])).is_err());
+        let package = package();
+        let result = PluginRuntime::load_with_packages(
+            "other",
+            "throw new Error('script ran')",
+            &json!({"id": "http-fixture"}),
+            &[&package],
+        );
+        let error = match result {
+            Ok(_) => panic!("cross-plugin package accepted"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("HTTP package belongs to another plugin")
+        );
+    }
+
+    #[test]
+    fn reusing_a_package_for_one_plugin_does_not_share_cookies_between_runtimes() {
         let (base, server) = fixture_server(2);
-        let package = HttpPackage::new(HttpOptions::new(["127.0.0.1"])).unwrap();
-        for id in ["first", "second"] {
+        let package = HttpPackage::new("first", HttpOptions::new(["127.0.0.1"])).unwrap();
+        for _ in 0..2 {
             let mut plugin =
-                PluginRuntime::load_with_packages(id, SCRIPT, &json!({}), &[&package]).unwrap();
+                PluginRuntime::load_with_packages("first", SCRIPT, &json!({}), &[&package])
+                    .unwrap();
             plugin.enable().unwrap();
             let base = plugin.value_from_json(&json!(base)).unwrap();
             drop(plugin.call_source("one", &[base]).unwrap());
@@ -1353,7 +1388,7 @@ mod tests {
         let (base, server) = fixture_server(7);
         let package = package();
         let mut plugin = PluginRuntime::load_with_packages(
-            "cookie-compat",
+            "http-fixture",
             r#"
             source.enable = function () {};
             source.disable = function () {};
@@ -1425,7 +1460,7 @@ mod tests {
     #[test]
     fn retains_received_cookies_when_a_redirect_is_denied() {
         let (base, server) = fixture_server(2);
-        let package = HttpPackage::new(HttpOptions::new(["127.0.0.1"])).unwrap();
+        let package = HttpPackage::new("redirect-cookie", HttpOptions::new(["127.0.0.1"])).unwrap();
         let mut plugin = PluginRuntime::load_with_packages(
             "redirect-cookie",
             r#"
@@ -1457,7 +1492,7 @@ mod tests {
         let (base, server) = fixture_server(3);
         let mut options = HttpOptions::new(["127.0.0.1"]);
         options.max_response_bytes = 4;
-        let package = HttpPackage::new(options).unwrap();
+        let package = HttpPackage::new("bounded-http", options).unwrap();
         let mut plugin = PluginRuntime::load_with_packages(
             "bounded-http",
             r#"
@@ -1580,7 +1615,8 @@ mod tests {
 
     #[test]
     fn host_header_overrides_fail_before_any_connection() {
-        let package = HttpPackage::new(HttpOptions::new(["example.invalid"])).unwrap();
+        let package =
+            HttpPackage::new("host-override", HttpOptions::new(["example.invalid"])).unwrap();
         let mut plugin = PluginRuntime::load_with_packages(
             "host-override",
             r#"
@@ -1616,7 +1652,7 @@ mod tests {
             "127.0.0.1".into(),
             [("auth".into(), "private".into())].into(),
         );
-        let package = HttpPackage::new(options).unwrap();
+        let package = HttpPackage::new("headers", options).unwrap();
         let mut plugin = PluginRuntime::load_with_packages(
             "headers",
             r#"
