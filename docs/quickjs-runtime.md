@@ -42,6 +42,8 @@ The runtime supports global scripts that populate `source`, config injection, sy
 
 `load_with_packages` installs explicitly supplied `PluginPackage` implementations before the provider script runs. `load_with_handle_policy_and_packages` combines those packages with a custom handle policy. The optional [Http package](http-package.md) uses that hook to install synchronous networking with host-supplied URL permissions and credentials. Ordinary `load` grants no network package.
 
+The browser-independent [DOMParser package](domparser.md) is available as
+global `domParser`.
 The runtime also provides the bounded [Utilities package](utilities.md), source prelude encoding and query helpers, and an opt-in plugin log sink.
 
-DOM parsing, browser authentication capture, module/package loading, promise scheduling, JavaScript cancellation and resource budgets, and browser/UI callbacks require separate integrations. HTTP request limits and persistent-handle expiry do not define the full plugin isolation policy.
+Browser authentication capture, module/package loading, promise scheduling, JavaScript cancellation and resource budgets, and browser/UI callbacks require separate integrations. HTTP request limits and persistent-handle expiry do not define the full plugin isolation policy.

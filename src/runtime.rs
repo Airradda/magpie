@@ -20,6 +20,7 @@ use rquickjs::{
 use serde_json::Value as JsonValue;
 use thiserror::Error;
 
+use crate::domparser;
 use crate::utilities::{DiscardPluginLogSink, PluginLogSink};
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
@@ -503,6 +504,7 @@ impl PluginRuntime {
                 }
                 globals.set("source", source)?;
                 globals.set("config", config.clone())?;
+                domparser::install(&ctx)?;
                 for package in packages {
                     package.install(&ctx)?;
                 }

@@ -16,6 +16,17 @@ gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "5cac1478
 # JavaScript runs outside the UI runtime. Host code must not expose GPUI types.
 rquickjs = { version = "=0.11.0", features = ["full"] }
 
+# HTML parsing and CSS selection for the browser-independent DOMParser package.
+# This version is already locked through Wry; declaring it directly makes the
+# plugin-host dependency explicit without coupling the package to a WebView.
+dom_query = "=0.28.0"
+# Keep the CDATA adapter on the same tokenizer as dom_query.
+html5ever = "=0.39.0"
+# Keep this in sync with dom_query's selector traits.
+selectors = "=0.38.0"
+cssparser = "=0.37.0"
+icu_casemap = "2.4"
+
 # Browser support is a separate adapter candidate, not a GPUI element.
 wry = { version = "=0.57.0", default-features = false, features = ["os-webview"] }
 
