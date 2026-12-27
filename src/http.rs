@@ -194,22 +194,17 @@ struct HttpWorker {
     next_client_id: u64,
 }
 
-/// Group native jars by canonical cookie domain so snapshots can be cloned
-/// without losing host-only scope or restarting Max-Age deadlines.
+/// Secure-cookie protection must see every related domain in this client.
 #[derive(Default)]
-struct CookieJars(BTreeMap<String, wreq::cookie::Jar>);
+struct CookieJars(wreq::cookie::Jar);
 
 impl Clone for CookieJars {
     fn clone(&self) -> Self {
-        let mut copy = Self::default();
-        for (domain, jar) in &self.0 {
-            let snapshot = wreq::cookie::Jar::default();
-            let origin = format!("https://{domain}/");
-            for cookie in jar.get_all() {
-                snapshot.add(cookie, origin.as_str());
-            }
-            if !snapshot.is_empty() {
-                copy.0.insert(domain.clone(), snapshot);
+        let copy = Self::default();
+        for cookie in self.0.get_all() {
+            if let Some(host) = cookie.host() {
+                let origin = format!("https://{host}/");
+                copy.0.add(cookie, origin.as_str());
             }
         }
         copy
@@ -250,7 +245,7 @@ impl CookieJars {
             .trim_start_matches('.')
             .trim_end_matches('.')
             .to_ascii_lowercase();
-        let jar = self.0.entry(domain.clone()).or_default();
+        let jar = &self.0;
         let effective_path = cookie
             .path()
             .filter(|path| path.starts_with('/'))
@@ -263,7 +258,8 @@ impl CookieJars {
             });
         if allow_new
             || jar.get_all().any(|old| {
-                old.name() == cookie.name()
+                old.host().is_some_and(|host| host.to_string() == domain)
+                    && old.name() == cookie.name()
                     && old.path() == Some(effective_path)
                     && old.domain().is_none() == cookie.domain().is_none()
             })
@@ -271,17 +267,10 @@ impl CookieJars {
             // The native jar enforces Domain, host-only, Path, Secure and expiry.
             jar.add(cookie, origin.as_str());
         }
-        if jar.is_empty() {
-            self.0.remove(&domain);
-        }
     }
 
     fn header(&self, url: &Url) -> String {
-        let mut cookies: Vec<_> = self
-            .0
-            .values()
-            .flat_map(|jar| jar.matches(url.as_str()))
-            .collect();
+        let mut cookies: Vec<_> = self.0.matches(url.as_str()).collect();
         cookies.sort_by_key(|cookie| std::cmp::Reverse(cookie.path().unwrap_or("/").len()));
         cookies
             .into_iter()
@@ -291,7 +280,7 @@ impl CookieJars {
     }
 
     fn clear(&mut self) {
-        self.0.clear();
+        self.0 = Default::default();
     }
 }
 
@@ -875,6 +864,41 @@ mod tests {
 
     use super::{HttpAuthentication, HttpOptions, HttpPackage};
     use crate::runtime::PluginRuntime;
+
+    #[test]
+    fn secure_cookies_resist_related_domain_overlays_and_survive_snapshots() {
+        for (secure, other) in [
+            ("example.com", "api.example.com"),
+            ("api.example.com", "example.com"),
+        ] {
+            let mut jar = super::CookieJars::default();
+            let origin = format!("https://{secure}/").parse().unwrap();
+            let sibling = format!("http://{other}/").parse().unwrap();
+            jar.add(
+                &format!("session=protected; Domain={secure}; Secure; Path=/"),
+                &origin,
+                true,
+            );
+            let mut snapshot = jar.clone();
+            snapshot.add(
+                &format!("session=plain; Domain={other}; Path=/"),
+                &sibling,
+                true,
+            );
+            assert_eq!(
+                snapshot.header(&"https://api.example.com/".parse().unwrap()),
+                "session=protected"
+            );
+            snapshot.add(
+                &format!("session=other; Domain={other}; Path=/"),
+                &format!("https://{other}/").parse().unwrap(),
+                false,
+            );
+            assert_eq!(snapshot.0.get_all().count(), 1);
+            snapshot.clear();
+            assert_eq!(jar.header(&origin), "session=protected");
+        }
+    }
 
     #[derive(Debug)]
     struct SeenRequest {
