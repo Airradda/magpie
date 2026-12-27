@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn persistent_profiles_use_validated_plugin_children_and_exclusive_claims() {
-        let root = PathBuf::from("/tmp/magpie-browser-profiles");
+        let root = std::env::temp_dir().join("magpie-browser-profiles");
         let mut backend = MockBackend::new([BrowserCapability::PersistentProfileStorage]);
         let persistent = |plugin_id: &str| BrowserSessionOptions {
             profile: BrowserProfile {
