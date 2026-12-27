@@ -782,6 +782,25 @@ impl PluginRuntime {
         Ok(self.retained(value))
     }
 
+    /// Read a property without losing its prototype or callable members.
+    /// Missing and null properties indicate an absent optional capability.
+    pub fn property<'a>(
+        &'a self,
+        receiver: &PluginValue<'_>,
+        name: &str,
+    ) -> Result<Option<PluginValue<'a>>, PluginError> {
+        self.require_enabled()?;
+        self.check_value(receiver)?;
+        self.host.context.with(|ctx| {
+            let error = |e| Self::quickjs_error(&ctx, self.plugin_id(), name, e);
+            let value = receiver.value.clone().restore(&ctx).map_err(error)?;
+            let object = Object::from_value(value).map_err(error)?;
+            let member: Value<'_> = object.get(name).map_err(error)?;
+            Ok((!member.is_null() && !member.is_undefined())
+                .then(|| self.retained(Persistent::save(&ctx, member))))
+        })
+    }
+
     /// Call a method on a retained JavaScript object or function receiver.
     pub fn call_method<'runtime>(
         &'runtime self,
