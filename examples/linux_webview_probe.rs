@@ -1,9 +1,4 @@
-//! Linux-only evidence probe for the private CE-to-Wry bridge.
-//!
-//! The probe owns a Wry child until its asynchronous WebKitGTK callbacks have
-//! finished. It intentionally exposes no browser types through Magpie's public
-//! browser-domain API. Run it under X11 or XWayland; a CE Wayland window is
-//! reported as unsupported before GTK or Wry embedding is attempted.
+//! CE drives a separate native Wayland GTK window for the WebView.
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
@@ -17,7 +12,6 @@ mod linux {
     use std::{
         borrow::Cow,
         cell::{Cell, RefCell},
-        io,
         rc::Rc,
         sync::atomic::{AtomicU8, Ordering},
         time::Duration,
@@ -27,17 +21,14 @@ mod linux {
         App, AppContext as _, AsyncApp, Bounds, Context, Render, Window, WindowBounds,
         WindowOptions, div, prelude::*, px, rgb, size,
     };
+    use gtk::prelude::{GtkWindowExt as _, WidgetExt as _};
     use javascriptcore::ValueExt as _;
     use webkit2gtk::{
         CookieManagerExt as _, LoadEvent, WebViewExt as _, WebsiteDataManagerExt as _,
     };
     use wry::{
-        Rect, WebView, WebViewBuilder, WebViewExtUnix as _,
-        dpi::{PhysicalPosition, PhysicalSize},
+        WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _,
         http::{Response, header::CONTENT_TYPE},
-        raw_window_handle::{
-            HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
-        },
     };
 
     const FIRST_URL: &str = "magpie-probe://localhost/one.html";
@@ -56,12 +47,14 @@ mod linux {
 
     struct NativeProbe {
         webview: WebView,
+        _host: HostWindow,
     }
 
-    impl Drop for NativeProbe {
+    // Field drop order releases Wry before closing its GTK container.
+    struct HostWindow(gtk::Window);
+    impl Drop for HostWindow {
         fn drop(&mut self) {
-            // Wry destroys the X11 child here. No JavaScript is evaluated during cleanup.
-            println!("probe: destroying Wry child before closing the GPUI window");
+            self.0.close();
         }
     }
 
@@ -75,52 +68,19 @@ mod linux {
             window.on_window_should_close(cx, {
                 let native = native.clone();
                 move |_, _| {
-                    if native.borrow_mut().take().is_some() {
+                    let probe = native.borrow_mut().take();
+                    if probe.is_some() {
                         println!("probe: parent closed before probe completion");
                     }
                     true
                 }
             });
-            cx.observe_window_bounds(window, {
-                let native = native.clone();
-                move |_, window, cx| {
-                    if let Some(probe) = native.borrow().as_ref() {
-                        let bounds = window.viewport_size();
-                        if let Err(error) = probe.webview.set_bounds(Rect {
-                            position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
-                            size: wry::dpi::LogicalSize::new(
-                                f64::from(f32::from(bounds.width)),
-                                f64::from(f32::from(bounds.height)),
-                            )
-                            .into(),
-                        }) {
-                            complete(
-                                &cx.to_async(),
-                                &native,
-                                format!("parent resize failed: {error}"),
-                            );
-                        }
-                    }
-                }
-            })
-            .detach();
-
-            match X11Parent::from_gpui_window(window) {
-                Ok(parent) => {
-                    if let Err(error) = initialize_gtk_and_pump(cx) {
-                        println!("probe: GTK setup failed: {error}");
-                        schedule_quit(cx);
-                    } else if let Err(error) = start_probe(parent, native.clone(), cx) {
-                        println!("probe: Wry child creation failed: {error}");
-                        schedule_quit(cx);
-                    }
-                }
-                Err(error) => {
-                    EXIT_STATUS.store(2, Ordering::Relaxed);
-                    println!("probe: unsupported CE window handle: {error}");
-                    println!("probe: no WebView was created; see the handle error above");
-                    schedule_quit(cx);
-                }
+            if let Err(error) = initialize_gtk_and_pump(cx) {
+                eprintln!("probe: Wayland GTK setup failed: {error}");
+                schedule_quit(cx);
+            } else if let Err(error) = start_probe(native.clone(), cx) {
+                eprintln!("probe: Wry creation failed: {error}");
+                schedule_quit(cx);
             }
 
             Self { _native: native }
@@ -136,7 +96,7 @@ mod linux {
                 .justify_center()
                 .bg(rgb(0x202020))
                 .text_color(rgb(0xffffff))
-                .child("Linux WebView probe runs in the native child window")
+                .child("Linux WebView probe runs in a separate Wayland window")
         }
     }
 
@@ -148,39 +108,9 @@ mod linux {
         Cookies,
     }
 
-    /// Converts CE's XCB handle into the Xlib handle Wry's GTK/X11 implementation expects.
-    /// The GPUI window outlives `NativeProbe`, which is dropped before application shutdown.
-    struct X11Parent(XlibWindowHandle);
-
-    impl X11Parent {
-        fn from_gpui_window(window: &Window) -> wry::Result<Self> {
-            match HasWindowHandle::window_handle(window)?.as_raw() {
-                RawWindowHandle::Xcb(handle) => {
-                    let mut xlib = XlibWindowHandle::new(handle.window.get().into());
-                    xlib.visual_id = handle.visual_id.map_or(0, |id| id.get().into());
-                    Ok(Self(xlib))
-                }
-                RawWindowHandle::Xlib(handle) => Ok(Self(handle)),
-                RawWindowHandle::Wayland(_) => Err(wry::Error::Io(io::Error::other(
-                    "GPUI selected Wayland; Wry 0.57.0 requires build_gtk with a GTK container",
-                ))),
-                other => Err(wry::Error::Io(io::Error::other(format!(
-                    "unsupported CE raw window handle: {other:?}"
-                )))),
-            }
-        }
-    }
-
-    impl HasWindowHandle for X11Parent {
-        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            // SAFETY: `NativeProbe` is explicitly dropped before the CE parent window closes.
-            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Xlib(self.0)) })
-        }
-    }
-
     fn initialize_gtk_and_pump(cx: &mut Context<ProbeWindow>) -> Result<(), String> {
         if !gtk::is_initialized_main_thread() {
-            gtk::gdk::set_allowed_backends("x11");
+            gtk::gdk::set_allowed_backends("wayland");
             gtk::init().map_err(|error| error.to_string())?;
         }
 
@@ -198,27 +128,29 @@ mod linux {
         Ok(())
     }
 
-    fn start_probe(
-        parent: X11Parent,
-        native: NativeSlot,
-        cx: &mut Context<ProbeWindow>,
-    ) -> wry::Result<()> {
+    fn start_probe(native: NativeSlot, cx: &mut Context<ProbeWindow>) -> wry::Result<()> {
         let builder = WebViewBuilder::new()
             .with_custom_protocol("magpie-probe".into(), fixture_response)
             .with_url(FIRST_URL);
-        let webview = builder.build_as_child(&parent)?;
-
-        // Linux/X11 has no automatic Wry child resize. Exercise both the initial
-        // placement and a subsequent resize before the first page completes.
-        webview.set_bounds(Rect {
-            position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(480, 280).into(),
-        })?;
-        webview.set_bounds(Rect {
-            position: PhysicalPosition::new(12, 10).into(),
-            size: PhysicalSize::new(456, 260).into(),
-        })?;
-        println!("probe: created and resized Wry X11 child");
+        let host = HostWindow(gtk::Window::new(gtk::WindowType::Toplevel));
+        host.0.set_default_size(480, 280);
+        host.0.set_title("Magpie WebView probe");
+        let webview = builder.build_gtk(&host.0)?;
+        let weak_native = Rc::downgrade(&native);
+        let close_app = cx.to_async();
+        host.0.connect_delete_event(move |_, _| {
+            if let Some(slot) = weak_native.upgrade()
+                && slot.borrow().is_some()
+            {
+                complete(
+                    &close_app,
+                    &slot,
+                    "GTK window closed before completion".into(),
+                );
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
 
         let raw_webview = webview.webview();
         let stage = Rc::new(Cell::new(ProbeStage::FirstNavigation));
@@ -284,7 +216,11 @@ mod linux {
         }
     });
 
-        native.replace(Some(NativeProbe { webview }));
+        host.0.show_all();
+        native.replace(Some(NativeProbe {
+            webview,
+            _host: host,
+        }));
         schedule_timeout(cx.to_async(), native);
         Ok(())
     }
@@ -383,7 +319,9 @@ mod linux {
         app.spawn(move |cx: &mut AsyncApp| {
             let app = cx.clone();
             async move {
-                if native.borrow_mut().take().is_some() {
+                let probe = native.borrow_mut().take();
+                if probe.is_some() {
+                    drop(probe);
                     EXIT_STATUS.store(if outcome == "success" { 0 } else { 1 }, Ordering::Relaxed);
                     println!("probe: {outcome}");
                     app.update(|cx| cx.quit());
@@ -415,7 +353,10 @@ mod linux {
     }
 
     pub fn run() -> u8 {
-        println!("probe: CE display selection: {}", gpui::guess_compositor());
+        if gpui::guess_compositor() != "Wayland" {
+            eprintln!("probe: a native Wayland session is required");
+            return 2;
+        }
         gpui_ce_platform::application().run(|cx: &mut App| {
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let bounds = Bounds::centered(None, size(px(480.0), px(280.0)), cx);

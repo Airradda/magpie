@@ -17,13 +17,16 @@ The remaining direct registry dependencies resolve to the stable versions return
 by the crates.io API at audit time. Latest is not a compatibility guarantee.
 GPUI CE's default branch was `50ac6f68d30805bad5b29ecfd45f2f061e02170e`,
 and the player default branch was `a0c0dc66ffa0034a5ee89f4b142b076e01878355`.
-Both are held at the manifest revisions: the player's pinned manifest explicitly
-depends on GPUI CE `9a82fba4e5f1f9194a5489b7a417d164083dd67a`, matching
-Magpie. Moving either independently can produce distinct GPUI types. The player
-remains at `d7b93788633994573116703dc9c1d1064b35bc56` until a coordinated
-upgrade is tested.
+
+## Wayland update
+
+Magpie and the player now share GPUI CE `5cac1478`, which includes the
+[single-backend fix](https://github.com/gpui-ce/gpui-ce/pull/379). The
+[player surface change](https://github.com/Airradda/gpui-video-player/pull/9)
+uses CE’s WGPU device on Linux and aligns the macOS CoreVideo dependency
+with the 0.5.2 bindings used by CE. Keep both CE revisions synchronized to preserve type identity.
 
 Sources: [crates.io API](https://crates.io/data-access),
 [Wry releases](https://github.com/tauri-apps/wry/releases),
 [GPUI CE](https://github.com/gpui-ce/gpui-ce), and
-[player pinned manifest](https://github.com/Airradda/gpui-video-player/blob/d7b93788633994573116703dc9c1d1064b35bc56/Cargo.toml).
+[player pinned manifest](https://github.com/Airradda/gpui-video-player/blob/d1bcb68e790b6d6247d633768193762104eeab2f/Cargo.toml).
