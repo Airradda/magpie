@@ -9,8 +9,9 @@ resolver = "3"
 
 [dependencies]
 # GPUI Community Edition publishes the Rust library name `gpui`.
-gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.2.2", default-features = false }
-gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "9a82fba4e5f1f9194a5489b7a417d164083dd67a", version = "=0.1.0", features = ["wayland", "x11"] }
+# Select Wayland in both the core and platform crates.
+gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "5cac1478fea0a5f6f28ae4bc7df4b552dff8854b", version = "=0.2.2", default-features = false, features = ["wayland"] }
+gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "5cac1478fea0a5f6f28ae4bc7df4b552dff8854b", version = "=0.1.0", features = ["wayland"] }
 
 # JavaScript runs outside the UI runtime. Host code must not expose GPUI types.
 rquickjs = { version = "=0.11.0", features = ["full"] }
@@ -27,11 +28,11 @@ cssparser = "=0.37.0"
 icu_casemap = "2.4"
 
 # Browser support is a separate adapter candidate, not a GPUI element.
-wry = { version = "=0.57.0", default-features = false, features = ["os-webview", "x11"] }
+wry = { version = "=0.57.0", default-features = false, features = ["os-webview"] }
 
 # Playback
-# The published CE port uses the same GPUI CE revision as this application.
-gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "d7b93788633994573116703dc9c1d1064b35bc56", version = "=0.1.2" }
+# The Wayland surface branch uses the same GPUI CE revision as this application.
+gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "d1bcb68e790b6d6247d633768193762104eeab2f", version = "=0.1.2" }
 
 # Async + networking
 futures-util = "0.3"
@@ -75,3 +76,11 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Linux adapter needs these direct bindings for CE-driven GLib dispatch and
+# asynchronous WebKitGTK cookie/JavaScript hooks. Wry keeps the WebView itself.
+gtk = "=0.18.2"
+webkit2gtk = "=2.0.2"
+soup = { package = "soup3", version = "=0.5.0" }
+javascriptcore = { package = "javascriptcore-rs", version = "=1.1.2" }
