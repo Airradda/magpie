@@ -4,7 +4,7 @@ Magpie's browser direction is separate from GPUI CE. The root pins `wry` 0.57.0 
 
 On Linux, Wry resolves GTK3, WebKitGTK 4.1, JavaScriptCore, and libsoup3 bindings. The Nix flake provides those native libraries. The nested CE stack probe checks that package graph, while the root application's locked check and test compile the direct Wry dependency. Neither check opens a WebView.
 
-`BrowserSession` is a future public browser-domain API. It and the JavaScript host must not expose CE `Window`, `Entity`, `Context`, or element types. A private native adapter may obtain `raw-window-handle` 0.6 window and display handles from CE for an X11 integration. That private bridge does not make Wry a CE element.
+The [`BrowserSession` trait](../src/browser/mod.rs) defines the public API for a single plugin profile. It and the JavaScript host keep CE types private. The probe exercises native window handles independently of that trait. A production adapter still needs to enforce profile ownership, report capabilities, and release the native view on close.
 
 `examples/linux_webview_probe.rs` is an opt-in, Linux-only source and runtime probe. On X11 or XWayland it converts CE's XCB handle to Wry's Xlib parent, owns one Wry child, dispatches pending GLib work from CE's foreground executor, resizes the child explicitly, uses local embedded fixtures for two navigations, and uses callback-based WebKitGTK JavaScript and URL-filtered cookie operations. It drops the Wry child before asking CE to quit, also releases it on a user-driven parent close, and follows parent bounds changes. The direct `gtk`, `webkit2gtk`, `soup3`, and `javascriptcore-rs` dependencies are target-gated to Linux.
 
@@ -22,7 +22,7 @@ The root explicitly enables both core CE display-selection markers as well as th
 
 Still to prove:
 
-- `BrowserSession` ownership and UI-thread lifecycle.
+- How the adapter will deliver asynchronous WebKitGTK results through the synchronous `BrowserSession` methods without blocking the UI thread.
 - The X11/XWayland probe's runtime sequence: child creation and resize, both fixture navigations, asynchronous JavaScript completion, URL-filtered cookie callback, native WebKitGTK access, and explicit child teardown.
 - Navigation, JavaScript evaluation, cookie persistence, profiles, and per-plugin data directories in a production adapter.
 - Request and subresource observation. Wry's navigation callback does not establish Grayjay's `headersToFind` contract.
