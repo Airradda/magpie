@@ -78,6 +78,11 @@ cookie scope and absolute expiry deadlines. Host-supplied authentication cookie
 keys are exact hosts, or leading-dot domains for subdomain access. Cookie state
 belongs to each runtime installation.
 
+The worker releases a custom client after QuickJS collects its wrapper and
+all retained methods. Both default clients live for the runtime's lifetime.
+Binary responses move from the worker into a QuickJS `Uint8Array` without
+encoding individual bytes as JSON numbers.
+
 Following the pinned Grayjay JSHttpClient behavior, `newClient(true)` copies
 the authenticated default client's current cookies. `newClient(false)`
 starts without the unauthenticated default client's other cookies. Clearing

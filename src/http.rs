@@ -16,7 +16,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use rquickjs::{Ctx, Exception, Function};
+use rquickjs::{Ctx, Exception, Function, TypedArray, Value};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
 use url::Url;
@@ -95,13 +95,66 @@ impl PluginPackage for HttpPackage {
             HttpBridge::start(self.options.clone())
                 .map_err(|error| Exception::throw_message(ctx, &error.to_string()))?,
         );
-        let call = Function::new(ctx.clone(), move |ctx: Ctx<'_>, input: String| {
-            bridge
+        install_bridge(ctx, bridge)
+    }
+}
+
+fn install_bridge<'js>(ctx: &Ctx<'js>, bridge: Arc<HttpBridge>) -> rquickjs::Result<()> {
+    let call = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, input: String| -> rquickjs::Result<Value<'js>> {
+            let reply = bridge
                 .call(&input)
-                .map_err(|error| Exception::throw_message(&ctx, &error))
-        })?;
-        ctx.globals().set("__magpieHttpCall", call)?;
-        ctx.eval(HTTP_SHIM)
+                .map_err(|error| Exception::throw_message(&ctx, &error))?;
+            match reply {
+                WorkerReply::Client(id) => {
+                    let lease = ClientLease {
+                        id,
+                        sender: bridge.sender.clone(),
+                    };
+                    Ok(Function::new(ctx, move || lease.id())?.into_value())
+                }
+                WorkerReply::Json(metadata, body) => {
+                    let json = serde_json::to_vec(&metadata)
+                        .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
+                    let result = ctx.json_parse(json)?;
+                    if let Some(bytes) = body {
+                        let object = result.as_object().ok_or_else(|| {
+                            Exception::throw_message(&ctx, "invalid HTTP response")
+                        })?;
+                        object.set("body", TypedArray::<u8>::new(ctx.clone(), bytes)?)?;
+                    }
+                    Ok(result)
+                }
+            }
+        },
+    )?;
+    ctx.globals().set("__magpieHttpCall", call)?;
+    ctx.eval(HTTP_SHIM)
+}
+
+enum WorkerReply {
+    Json(JsonValue, Option<Vec<u8>>),
+    Client(u64),
+}
+
+// Every method closes over the same native ID function. A detached method
+// keeps its client alive even after the wrapper itself is collected.
+struct ClientLease {
+    id: u64,
+    sender: Sender<WorkerCall>,
+}
+
+impl ClientLease {
+    fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl Drop for ClientLease {
+    fn drop(&mut self) {
+        // Finalizers must not wait on the worker. Shutdown also frees all clients.
+        let _ = self.sender.send(WorkerCall::Release(self.id));
     }
 }
 
@@ -118,9 +171,12 @@ struct HttpBridge {
     sender: Sender<WorkerCall>,
 }
 
-struct WorkerCall {
-    input: JsonValue,
-    reply: Sender<Result<JsonValue, String>>,
+enum WorkerCall {
+    Invoke {
+        input: JsonValue,
+        reply: Sender<Result<WorkerReply, String>>,
+    },
+    Release(u64),
 }
 
 impl HttpBridge {
@@ -138,18 +194,16 @@ impl HttpBridge {
         Ok(Self { sender })
     }
 
-    fn call(&self, input: &str) -> Result<String, String> {
+    fn call(&self, input: &str) -> Result<WorkerReply, String> {
         let input = serde_json::from_str(input)
             .map_err(|error| format!("invalid Http bridge request: {error}"))?;
         let (reply, response) = mpsc::channel();
         self.sender
-            .send(WorkerCall { input, reply })
+            .send(WorkerCall::Invoke { input, reply })
             .map_err(|_| "the HTTP worker has stopped".to_owned())?;
-        let result = response
+        response
             .recv()
-            .map_err(|_| "the HTTP worker stopped before responding".to_owned())??;
-        serde_json::to_string(&result)
-            .map_err(|error| format!("could not encode HTTP response: {error}"))
+            .map_err(|_| "the HTTP worker stopped before responding".to_owned())?
     }
 }
 
@@ -182,8 +236,15 @@ fn worker_main(
     let _ = ready.send(Ok(()));
     let mut worker = HttpWorker::new(options, client);
     while let Ok(call) = receiver.recv() {
-        let result = worker.handle(call.input, &runtime);
-        let _ = call.reply.send(result);
+        match call {
+            WorkerCall::Invoke { input, reply } => {
+                let result = worker.handle(input, &runtime);
+                let _ = reply.send(result);
+            }
+            WorkerCall::Release(id) => {
+                worker.clients.remove(&id);
+            }
+        }
     }
 }
 
@@ -340,7 +401,7 @@ impl HttpWorker {
         &mut self,
         input: JsonValue,
         runtime: &tokio::runtime::Runtime,
-    ) -> Result<JsonValue, String> {
+    ) -> Result<WorkerReply, String> {
         let command: BridgeCommand = serde_json::from_value(input)
             .map_err(|error| format!("invalid Http command: {error}"))?;
         match command {
@@ -368,14 +429,14 @@ impl HttpWorker {
                     .checked_add(1)
                     .ok_or_else(|| "HTTP client IDs are exhausted".to_owned())?;
                 self.clients.insert(client_id, source);
-                Ok(json!({ "clientId": client_id }))
+                Ok(WorkerReply::Client(client_id))
             }
             BridgeCommand::SetDefaultHeaders { client_id, headers } => {
                 let state = self.client_mut(client_id)?;
                 for (name, value) in headers {
                     set_header(&mut state.default_headers, name, value);
                 }
-                Ok(JsonValue::Null)
+                Ok(WorkerReply::Json(JsonValue::Null, None))
             }
             BridgeCommand::SetCookiePolicy {
                 client_id,
@@ -389,7 +450,7 @@ impl HttpWorker {
                     "allowNew" => state.allow_new_cookies = enabled,
                     _ => return Err(format!("unknown cookie policy setting: {setting}")),
                 }
-                Ok(JsonValue::Null)
+                Ok(WorkerReply::Json(JsonValue::Null, None))
             }
             BridgeCommand::SetTimeout {
                 client_id,
@@ -397,7 +458,7 @@ impl HttpWorker {
             } => {
                 let state = self.client_mut(client_id)?;
                 state.timeout = Some(Duration::from_millis(timeout_ms));
-                Ok(JsonValue::Null)
+                Ok(WorkerReply::Json(JsonValue::Null, None))
             }
             BridgeCommand::ResetAuthCookies { client_id } => {
                 let use_auth = self.client_mut(client_id)?.use_auth;
@@ -406,14 +467,14 @@ impl HttpWorker {
                 } else {
                     CookieJars::default()
                 };
-                Ok(JsonValue::Null)
+                Ok(WorkerReply::Json(JsonValue::Null, None))
             }
             BridgeCommand::ClearOtherCookies { client_id } => {
                 let state = self.client_mut(client_id)?;
                 if !state.use_auth {
                     state.cookies.clear();
                 }
-                Ok(JsonValue::Null)
+                Ok(WorkerReply::Json(JsonValue::Null, None))
             }
         }
     }
@@ -433,7 +494,7 @@ impl HttpWorker {
         request_headers: BTreeMap<String, String>,
         body: Option<RequestBody>,
         bytes: bool,
-    ) -> Result<JsonValue, String> {
+    ) -> Result<WorkerReply, String> {
         let mut state = self
             .clients
             .get(&client_id)
@@ -550,17 +611,20 @@ impl HttpWorker {
                 response_headers.clone()
             };
             self.clients.insert(client_id, state);
-            return Ok(json!({
-                "url": response_url,
-                "code": status.as_u16(),
-                "body": if bytes {
-                    JsonValue::Array(body_bytes.iter().copied().map(JsonValue::from).collect())
-                } else {
-                    JsonValue::String(decode_text(&body_bytes, &response_headers))
-                },
-                "headers": visible_headers,
-                "isOk": status.is_success(),
-            }));
+            return Ok(WorkerReply::Json(
+                json!({
+                    "url": response_url,
+                    "code": status.as_u16(),
+                    "body": if bytes {
+                        JsonValue::Null
+                    } else {
+                        JsonValue::String(decode_text(&body_bytes, &response_headers))
+                    },
+                    "headers": visible_headers,
+                    "isOk": status.is_success(),
+                }),
+                bytes.then_some(body_bytes),
+            ));
         }
         Err("HTTP redirect loop ended unexpectedly".to_owned())
     }
@@ -782,15 +846,9 @@ const HTTP_SHIM: &str = r#"
 (() => {
     const nativeCall = globalThis.__magpieHttpCall;
     delete globalThis.__magpieHttpCall;
-    const invoke = command => JSON.parse(nativeCall(JSON.stringify(command)));
-    const response = (raw, bytes) => {
-        if (bytes) {
-            raw.body = Uint8Array.from(raw.body);
-        }
-        return raw;
-    };
+    const invoke = command => nativeCall(JSON.stringify(command));
     const request = (clientId, method, url, headers, body, bytes) =>
-        response(invoke({ kind: "request", clientId, method, url, headers: headers || {}, body, bytes }), bytes);
+        invoke({ kind: "request", clientId, method, url, headers: headers || {}, body, bytes });
     const bytesBody = body => {
         if (typeof body === "string") return body;
         if (body instanceof ArrayBuffer) return Array.from(new Uint8Array(body));
@@ -798,47 +856,47 @@ const HTTP_SHIM: &str = r#"
         if (Array.isArray(body)) return body;
         throw new TypeError("HTTP request body must be a string, Uint8Array, or byte array");
     };
-    const customClient = clientId => ({
-        clientId: String(clientId),
+    const customClient = getId => ({
+        clientId: String(getId()),
         request(method, url, headers = {}, useBytes = false) {
-            return request(clientId, method, url, headers, null, useBytes);
+            return request(getId(), method, url, headers, null, useBytes);
         },
         requestWithBody(method, url, body, headers = {}, useBytes = false) {
-            return request(clientId, method, url, headers, bytesBody(body), useBytes);
+            return request(getId(), method, url, headers, bytesBody(body), useBytes);
         },
         GET(url, headers = {}, useBytes = false) {
-            return request(clientId, "GET", url, headers, null, useBytes);
+            return request(getId(), "GET", url, headers, null, useBytes);
         },
         POST(url, body, headers = {}, useBytes = false) {
-            return request(clientId, "POST", url, headers, bytesBody(body), useBytes);
+            return request(getId(), "POST", url, headers, bytesBody(body), useBytes);
         },
         setDefaultHeaders(headers) {
-            invoke({ kind: "setDefaultHeaders", clientId, headers: headers || {} });
+            invoke({ kind: "setDefaultHeaders", clientId: getId(), headers: headers || {} });
         },
         setDoApplyCookies(enabled) {
-            invoke({ kind: "setCookiePolicy", clientId, setting: "apply", enabled: !!enabled });
+            invoke({ kind: "setCookiePolicy", clientId: getId(), setting: "apply", enabled: !!enabled });
         },
         setDoUpdateCookies(enabled) {
-            invoke({ kind: "setCookiePolicy", clientId, setting: "update", enabled: !!enabled });
+            invoke({ kind: "setCookiePolicy", clientId: getId(), setting: "update", enabled: !!enabled });
         },
         setDoAllowNewCookies(enabled) {
-            invoke({ kind: "setCookiePolicy", clientId, setting: "allowNew", enabled: !!enabled });
+            invoke({ kind: "setCookiePolicy", clientId: getId(), setting: "allowNew", enabled: !!enabled });
         },
         setTimeout(timeoutMs) {
             if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) {
                 throw new TypeError("HTTP timeout must be a non-negative integer");
             }
-            invoke({ kind: "setTimeout", clientId, timeoutMs });
+            invoke({ kind: "setTimeout", clientId: getId(), timeoutMs });
         },
         resetAuthCookies() {
-            invoke({ kind: "resetAuthCookies", clientId });
+            invoke({ kind: "resetAuthCookies", clientId: getId() });
         },
         clearOtherCookies() {
-            invoke({ kind: "clearOtherCookies", clientId });
+            invoke({ kind: "clearOtherCookies", clientId: getId() });
         },
     });
-    const unauthenticated = customClient(0);
-    const authenticated = customClient(1);
+    const unauthenticated = customClient(() => 0);
+    const authenticated = customClient(() => 1);
     globalThis.http = {
         request(method, url, headers = {}, useAuth = false, useBytes = false) {
             return (useAuth ? authenticated : unauthenticated).request(method, url, headers, useBytes);
@@ -853,7 +911,7 @@ const HTTP_SHIM: &str = r#"
             return (useAuth ? authenticated : unauthenticated).POST(url, body, headers, useBytes);
         },
         newClient(useAuth = false) {
-            return customClient(invoke({ kind: "newClient", useAuth: !!useAuth }).clientId);
+            return customClient(invoke({ kind: "newClient", useAuth: !!useAuth }));
         },
         getDefaultClient(useAuth = false) {
             return useAuth ? authenticated : unauthenticated;
@@ -926,6 +984,11 @@ mod tests {
                     "/text" => b"HTTP/1.1 200 OK\r\nX-Result: text\r\nX-Result: second\r\nSet-Cookie: session=updated; Domain=127.0.0.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
                     "/latin1" => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=windows-1252\r\nContent-Length: 4\r\nConnection: close\r\n\r\ncaf\xe9".to_vec(),
                     "/missing" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno".to_vec(),
+                    "/large" => {
+                        let mut bytes=b"HTTP/1.1 200 OK\r\nContent-Length: 4194304\r\nConnection: close\r\n\r\n".to_vec();
+                        bytes.extend((0..4194304).map(|i|i as u8));
+                        bytes
+                    }
                     "/binary" => b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\x00\x7f\xff".to_vec(),
                     "/redirect-denied" => b"HTTP/1.1 302 Found\r\nLocation: http://example.invalid/never\r\nSet-Cookie: challenge=retained; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     "/redirect-auth" => b"HTTP/1.1 302 Found\r\nLocation: /auth-check\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
@@ -1026,6 +1089,64 @@ mod tests {
     fn load(package: &HttpPackage) -> PluginRuntime {
         PluginRuntime::load_with_packages("http-fixture", SCRIPT, &json!({}), &[package])
             .expect("load plugin with HTTP")
+    }
+
+    #[test]
+    fn collected_clients_release_state_but_detached_methods_keep_it_alive() {
+        let bridge =
+            std::sync::Arc::new(super::HttpBridge::start(HttpOptions::new(["localhost"])).unwrap());
+        let rt = rquickjs::Runtime::new().unwrap();
+        let ctx = rquickjs::Context::full(&rt).unwrap();
+        ctx.with(|ctx| {
+            super::install_bridge(&ctx, bridge.clone()).unwrap();
+            ctx.eval::<(), _>(
+                r#"
+                globalThis.keep = http.newClient(true).setTimeout;
+                for (let i=0;i<32;i++) {
+                    const client=http.newClient(i%2 === 0);
+                    client.cycle=client;
+                }
+            "#,
+            )
+            .unwrap();
+        });
+        rt.run_gc();
+        let present = |id: u64| {
+            bridge
+                .call(&json!({"kind":"clearOtherCookies","clientId":id}).to_string())
+                .is_ok()
+        };
+        assert!((0..=2).all(present));
+        assert!((3..35).all(|id| !present(id)));
+        ctx.with(|ctx| {
+            ctx.eval::<(), _>("keep(100); delete globalThis.keep;")
+                .unwrap()
+        });
+        rt.run_gc();
+        assert!(!present(2));
+        assert!(present(0) && present(1));
+    }
+
+    #[test]
+    fn large_binary_response_is_a_native_typed_array() {
+        let (base, server) = fixture_server(1);
+        let mut runtime=PluginRuntime::load_with_packages("binary",r#"
+            source.enable = () => {};
+            source.fetch = url => {
+                const result=http.GET(url,{},false,true);
+                return [result.code,result.body instanceof Uint8Array,result.body.length,result.body[0],result.body[4194303]];
+            };
+        "#,&json!({}),&[&package()]).unwrap();
+        runtime.enable().unwrap();
+        let url = runtime
+            .value_from_json(&json!(format!("{base}/large")))
+            .unwrap();
+        let result = runtime.call_source("fetch", &[url]).unwrap();
+        assert_eq!(
+            runtime.value_to_json(&result).unwrap(),
+            json!([200, true, 4194304, 0, 255])
+        );
+        server.join().unwrap();
     }
 
     #[test]
