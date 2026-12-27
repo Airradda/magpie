@@ -106,6 +106,7 @@ mod linux {
         SecondNavigation,
         JavaScript,
         Cookies,
+        Failed,
     }
 
     fn initialize_gtk_and_pump(cx: &mut Context<ProbeWindow>) -> Result<(), String> {
@@ -156,65 +157,78 @@ mod linux {
         let stage = Rc::new(Cell::new(ProbeStage::FirstNavigation));
         let app = cx.to_async();
 
+        raw_webview.connect_load_failed({
+            let native = native.clone();
+            let app = app.clone();
+            let stage = stage.clone();
+            move |_, _, uri, error| {
+                stage.set(ProbeStage::Failed);
+                complete(
+                    &app,
+                    &native,
+                    format!("navigation failed for {uri}: {error}"),
+                );
+                true
+            }
+        });
         raw_webview.connect_load_changed({
-        let native = native.clone();
-        let stage = stage.clone();
-        let app = app.clone();
-        move |webkit_webview, event| {
-            if event != LoadEvent::Finished || native.borrow().is_none() {
-                return;
-            }
-
-            let url = webkit_webview.uri().unwrap_or_default();
-            match (stage.get(), url.as_str()) {
-                (ProbeStage::FirstNavigation, FIRST_URL) => {
-                    stage.set(ProbeStage::SecondNavigation);
-                    println!("probe: first local navigation finished");
-                    if let Some(probe) = native.borrow().as_ref()
-                        && let Err(error) = probe.webview.load_url(SECOND_URL)
-                    {
-                        complete(
-                            &app,
-                            &native,
-                            format!("second Wry navigation failed: {error}"),
-                        );
-                    }
+            let native = native.clone();
+            let app = app.clone();
+            move |view, event| {
+                if event != LoadEvent::Finished || native.borrow().is_none() {
+                    return;
                 }
-                (ProbeStage::SecondNavigation, SECOND_URL) => {
-                    stage.set(ProbeStage::JavaScript);
-                    println!("probe: second local navigation finished");
-                    let native = native.clone();
-                    let app = app.clone();
-                    let stage = stage.clone();
-                    let native_webview = webkit_webview.clone();
-                    let callback_webview = native_webview.clone();
-                    native_webview.run_javascript(
-                        "JSON.stringify({fixture: document.querySelector('#fixture').textContent, value: 21 * 2})",
-                        None::<&gtk::gio::Cancellable>,
-                        move |result| {
-                            let value = result
-                                .ok()
-                                .and_then(|result| result.js_value())
-                                .and_then(|value| value.to_json(0))
-                                .map(|value| value.to_string());
-                            let Some(value) = value else {
-                                complete(&app, &native, "JavaScript result was unavailable".into());
-                                return;
-                            };
-                            if !value.contains("second fixture") || !value.contains("42") {
-                                complete(&app, &native, format!("unexpected JavaScript result: {value}"));
-                                return;
+                let uri = view.uri().unwrap_or_default();
+                let expected = match (stage.get(), uri.as_str()) {
+                    (ProbeStage::FirstNavigation, FIRST_URL) => "first fixture",
+                    (ProbeStage::SecondNavigation, SECOND_URL) => "second fixture",
+                    _ => return,
+                };
+                stage.set(ProbeStage::JavaScript);
+                let stage = stage.clone();
+                let native = native.clone();
+                let app = app.clone();
+                let webview = view.clone();
+                view.run_javascript(
+                    "({fixture: document.querySelector('#fixture').textContent, value: 21 * 2})",
+                    None::<&gtk::gio::Cancellable>,
+                    move |result| {
+                        if stage.get() != ProbeStage::JavaScript || native.borrow().is_none() {
+                            return;
+                        }
+                        let value = result
+                            .ok()
+                            .and_then(|result| result.js_value())
+                            .and_then(|value| value.to_json(0))
+                            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
+                        if value != Some(serde_json::json!({"fixture":expected,"value":42})) {
+                            complete(
+                                &app,
+                                &native,
+                                format!("unexpected result for {expected}: {value:?}"),
+                            );
+                            return;
+                        }
+                        println!("probe: validated {expected}");
+                        if expected == "first fixture" {
+                            stage.set(ProbeStage::SecondNavigation);
+                            if let Some(probe) = native.borrow().as_ref()
+                                && let Err(error) = probe.webview.load_url(SECOND_URL)
+                            {
+                                complete(
+                                    &app,
+                                    &native,
+                                    format!("second navigation failed: {error}"),
+                                );
                             }
-                            println!("probe: asynchronous JavaScript completed: {value}");
+                        } else {
                             stage.set(ProbeStage::Cookies);
-                            begin_cookie_probe(&app, &native, &callback_webview);
-                        },
-                    );
-                }
-                _ => {}
+                            begin_cookie_probe(&app, &native, &webview);
+                        }
+                    },
+                );
             }
-        }
-    });
+        });
 
         host.0.show_all();
         native.replace(Some(NativeProbe {
@@ -259,6 +273,33 @@ mod linux {
             return;
         };
 
+        let mut excluded = soup::Cookie::new(
+            "magpie_excluded",
+            "private",
+            "magpie-probe.test",
+            "/private",
+            60,
+        );
+        let app = app.clone();
+        let native = native.clone();
+        manager.add_cookie(&mut excluded, None::<&gtk::gio::Cancellable>, {
+            let manager = manager.clone();
+            move |result| match result {
+                Err(error) => complete(
+                    &app,
+                    &native,
+                    format!("control cookie write failed: {error}"),
+                ),
+                Ok(()) => check_cookie_filter(&app, &native, &manager),
+            }
+        });
+    }
+
+    fn check_cookie_filter(
+        app: &AsyncApp,
+        native: &NativeSlot,
+        manager: &webkit2gtk::CookieManager,
+    ) {
         let mut cookie = soup::Cookie::new(
             "magpie_probe",
             "native-cookie-ok",
@@ -290,7 +331,16 @@ mod linux {
                                 cookie.name().as_deref() == Some("magpie_probe")
                                     && cookie.value().as_deref() == Some("native-cookie-ok")
                             });
-                            if found {
+                            if cookies
+                                .iter_mut()
+                                .any(|cookie| cookie.name().as_deref() == Some("magpie_excluded"))
+                            {
+                                complete(
+                                    &app,
+                                    &native,
+                                    "URL filter returned an out-of-scope cookie".into(),
+                                );
+                            } else if found {
                                 println!(
                                     "probe: asynchronous URL-filtered native cookie query completed"
                                 );
