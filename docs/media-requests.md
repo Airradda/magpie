@@ -53,7 +53,29 @@ The API blocks its caller and buffers each response up to the configured
 limit. Keep it off the CE UI thread. It covers individual requests, including
 manifest, segment, subtitle, direct file and download chunk GETs. It does
 not parse playlists, manage a download queue or resume interrupted jobs.
-The pinned player gives a URI to GStreamer playbin. Its internal requests
-do not yet pass through this API. Playback requires a transport adapter
-that routes these requests to the runtime thread. The fixtures do not
-establish live provider compatibility or native playback.
+
+## Direct WebM playback
+
+Call `media.play_webm(url)` on the plugin owner thread for a self-contained
+WebM file that fits within the HTTP response cap. The method applies the
+selected source's modifier, fetches the complete file and checks for HTTP
+200, no Content-Range and an EBML header. GStreamer handles actual format
+validation. Startup includes buffering the full file and preroll.
+
+The returned `gpui_video_player::Video` uses a seekable GStreamer appsrc
+backed by the owned bytes. The provider URL and QuickJS values stay out of
+the pipeline. The session and plugin can be dropped while playback continues.
+Seeking depends on the file's index. A live or unindexed WebM can reject seeks.
+The player receives NV12 frames with aligned dimensions.
+
+Run the native integration test separately from the headless plugin harness.
+
+```nu
+nix develop .#software --command env NIX_CFLAGS_COMPILE= NIX_LDFLAGS= cargo test --locked --test playback
+```
+
+The test generates a silent VP8 WebM with GStreamer, checks the modified
+loopback URL and header, unloads the runtime, seeks and reads a decoded frame.
+It also checks that dropping the player stops the pipeline. The app window
+does not yet display the player. The test does not cover GPU presentation,
+audio, live providers, adaptive playlists or segment scheduling.

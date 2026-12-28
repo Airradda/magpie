@@ -33,6 +33,7 @@ wry = { version = "=0.57.0", default-features = false, features = ["os-webview"]
 # Playback
 # The Wayland surface branch uses the same GPUI CE revision as this application.
 gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "d1bcb68e790b6d6247d633768193762104eeab2f", version = "=0.1.2" }
+gstreamer-app = "0.25"
 
 # Async + networking
 futures-util = "0.3"
@@ -84,3 +85,6 @@ gtk = "=0.18.2"
 webkit2gtk = "=2.0.2"
 soup = { package = "soup3", version = "=0.5.0" }
 javascriptcore = { package = "javascriptcore-rs", version = "=1.1.2" }
+
+[dev-dependencies]
+tempfile = "3"
