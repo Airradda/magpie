@@ -3,5 +3,6 @@
 pub mod browser;
 mod domparser;
 pub mod http;
+mod playback;
 pub mod runtime;
 pub mod utilities;

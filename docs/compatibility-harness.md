@@ -17,7 +17,7 @@ fixture. No provider, real credentials, display or player is required.
 | Legacy aliases and HTTP | Synthetic | A getContentDetails call reaches getVideoDetails and requests the expected local path. |
 | DOMParser and Utilities | Synthetic | The fixture extracts an entity-decoded title from the response and encodes bytes with the declared Utilities package. |
 | Authentication and native browser | Unrun | No login, persistent profile or WebView is exercised. |
-| Media resolution and playback | Unrun | The fixture returns a title and token only. No stream, request modifier, tracker or player is exercised. |
+| Media resolution and playback | Unrun | The fixture returns a title and token only. This harness does not start a player. See the separate [native playback test](media-requests.md#direct-webm-playback). |
 | Real providers | Unrun | Synthetic fixtures establish no provider compatibility. |
 
 To add a provider case, load an approved, unmodified local script with its
