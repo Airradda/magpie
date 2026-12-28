@@ -1,4 +1,7 @@
 //! Bounded, synchronous media GETs on the plugin owner thread.
+mod download;
+pub use download::DownloadError;
+
 use super::{HttpBridge, HttpPackage, WorkerReply, parse_allowed_url};
 use crate::runtime::{PluginError, PluginRuntime, PluginValue};
 use serde::Deserialize;
@@ -42,6 +45,7 @@ pub struct MediaSession<'a> {
     modifier: Option<PluginValue<'a>>,
     worker: HttpBridge,
     allowed: Vec<String>,
+    response_limit: usize,
 }
 
 impl HttpPackage {
@@ -72,6 +76,7 @@ impl HttpPackage {
             modifier,
             worker,
             allowed: self.options.allow_urls.clone(),
+            response_limit: self.options.max_response_bytes,
         })
     }
 }
@@ -120,6 +125,13 @@ impl MediaSession<'_> {
             ) {
                 return Err(MediaError::InvalidModifier);
             }
+        }
+        if range.is_some() {
+            super::set_header(
+                &mut request.headers,
+                "Accept-Encoding".into(),
+                "identity".into(),
+            );
         }
         let reply = self
             .worker
