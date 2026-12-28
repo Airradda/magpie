@@ -529,6 +529,13 @@ impl HttpWorker {
                 .client
                 .request(current_method.clone(), current_url.as_str())
                 .timeout(timeout);
+            // A server may ignore identity. Keep its encoding visible so
+            // download validation can reject offsets for compressed bytes.
+            if header_value(&headers, "accept-encoding")
+                .is_some_and(|v| v.eq_ignore_ascii_case("identity"))
+            {
+                builder = builder.gzip(false).brotli(false).deflate(false).zstd(false);
+            }
             for (name, value) in &headers {
                 builder = builder.header(name.as_str(), value.as_str());
             }
@@ -1128,6 +1135,83 @@ mod tests {
         }
     }
 
+    fn download_runtime() -> PluginRuntime {
+        let mut runtime = PluginRuntime::load(
+            "download",
+            r#"
+            source.enable = source.disable = () => {};
+            source.file = () => new VideoUrlSource({requestModifier: {
+                sequence: 0,
+                modifyRequest(url, headers) {
+                    headers["X-Request"] = String(++this.sequence);
+                    headers["accept-encoding"] = "gzip";
+                    return {url: url + "/" + this.sequence, headers};
+                }
+            }});
+        "#,
+            &json!({}),
+        )
+        .unwrap();
+        runtime.enable().unwrap();
+        runtime
+    }
+
+    fn download_package() -> HttpPackage {
+        let mut options = HttpOptions::new(["127.0.0.1"]);
+        options.max_response_bytes = 3;
+        HttpPackage::new("download", options).unwrap()
+    }
+
+    #[test]
+    fn downloads_modified_ranges_to_a_writer_under_the_per_response_limit() {
+        let (base, server) = fixture_server(3);
+        let runtime = download_runtime();
+        let media = download_package()
+            .media_session(&runtime, &runtime.call_source("file", &[]).unwrap())
+            .unwrap();
+        let mut output = Vec::new();
+        let count = media
+            .download_to(&format!("{base}/chunks"), 10, &mut output)
+            .unwrap();
+        assert_eq!(count, 8);
+        assert_eq!(output, b"abcdef\x00\xff");
+        let seen = server.join().unwrap();
+        for (i, range) in ["0-2", "3-5", "6-7"].iter().enumerate() {
+            assert_eq!(seen[i].target, format!("/chunks/{}", i + 1));
+            assert!(seen[i].headers.contains(&format!("x-request: {}", i + 1)));
+            assert!(
+                seen[i]
+                    .headers
+                    .contains(&format!("range: bytes={range}\r\n"))
+            );
+            assert!(seen[i].headers.contains("accept-encoding: identity"));
+            assert!(!seen[i].headers.contains("gzip"));
+        }
+    }
+
+    #[test]
+    fn downloads_stop_before_appending_changed_or_oversized_content() {
+        use super::media::DownloadError;
+        let (base, server) = fixture_server(3);
+        let runtime = download_runtime();
+        let mut output = Vec::new();
+        let file = runtime.call_source("file", &[]).unwrap();
+        let media = download_package().media_session(&runtime, &file).unwrap();
+        assert!(matches!(
+            media.download_to(&format!("{base}/chunks"), 7, &mut output),
+            Err(DownloadError::Limit)
+        ));
+        assert!(output.is_empty());
+        let file = runtime.call_source("file", &[]).unwrap();
+        let media = download_package().media_session(&runtime, &file).unwrap();
+        assert!(matches!(
+            media.download_to(&format!("{base}/changed"), 8, &mut output),
+            Err(DownloadError::Validator)
+        ));
+        assert_eq!(output, b"abc");
+        server.join().unwrap();
+    }
+
     #[derive(Debug)]
     struct SeenRequest {
         target: String,
@@ -1179,6 +1263,10 @@ mod tests {
                     "/latin1" => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=windows-1252\r\nContent-Length: 4\r\nConnection: close\r\n\r\ncaf\xe9".to_vec(),
                     "/missing" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno".to_vec(),
                     "/partial" => b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-6/10\r\nContent-Length: 3\r\nSet-Cookie: private=value\r\nConnection: close\r\n\r\n456".to_vec(),
+                    "/chunks/1" | "/changed/1" => b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/8\r\nETag: \"one\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc".to_vec(),
+                    "/chunks/2" => b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/8\r\nETag: \"one\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\ndef".to_vec(),
+                    "/changed/2" => b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/8\r\nETag: \"two\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\nXYZ".to_vec(),
+                    "/chunks/3" => b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-7/8\r\nETag: \"one\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\x00\xff".to_vec(),
                     "/large" => {
                         let mut bytes=b"HTTP/1.1 200 OK\r\nContent-Length: 4194304\r\nConnection: close\r\n\r\n".to_vec();
                         bytes.extend((0..4194304).map(|i|i as u8));
