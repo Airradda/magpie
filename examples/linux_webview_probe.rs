@@ -47,7 +47,7 @@ mod linux {
 
     struct NativeProbe {
         webview: WebView,
-        _host: HostWindow,
+        host: HostWindow,
     }
 
     // Field drop order releases Wry before closing its GTK container.
@@ -105,6 +105,7 @@ mod linux {
         FirstNavigation,
         SecondNavigation,
         JavaScript,
+        Resize,
         Cookies,
         Failed,
     }
@@ -115,6 +116,12 @@ mod linux {
             gtk::init().map_err(|error| error.to_string())?;
         }
 
+        if let Some(screen) = gtk::gdk::Screen::default() {
+            // An unset GDK resolution (-1) can produce negative WebKit CSS dimensions.
+            if screen.resolution() <= 0.0 {
+                screen.set_resolution(96.0);
+            }
+        }
         let timer = cx.background_executor().clone();
         cx.spawn(async move |_, _cx| {
             loop {
@@ -188,7 +195,6 @@ mod linux {
                 let stage = stage.clone();
                 let native = native.clone();
                 let app = app.clone();
-                let webview = view.clone();
                 view.run_javascript(
                     "({fixture: document.querySelector('#fixture').textContent, value: 21 * 2})",
                     None::<&gtk::gio::Cancellable>,
@@ -222,8 +228,8 @@ mod linux {
                                 );
                             }
                         } else {
-                            stage.set(ProbeStage::Cookies);
-                            begin_cookie_probe(&app, &native, &webview);
+                            stage.set(ProbeStage::Resize);
+                            check_viewport(app, native, stage, None);
                         }
                     },
                 );
@@ -231,12 +237,82 @@ mod linux {
         });
 
         host.0.show_all();
-        native.replace(Some(NativeProbe {
-            webview,
-            _host: host,
-        }));
+        native.replace(Some(NativeProbe { webview, host }));
         schedule_timeout(cx.to_async(), native);
         Ok(())
+    }
+
+    // A tiling compositor may ignore top-level size requests. Change the
+    // child allocation instead and wait for WebKit's asynchronous layout.
+    fn check_viewport(
+        app: AsyncApp,
+        native: NativeSlot,
+        stage: Rc<Cell<ProbeStage>>,
+        before: Option<(i32, i32)>,
+    ) {
+        if stage.get() != ProbeStage::Resize {
+            return;
+        }
+        let Some(view) = native.borrow().as_ref().map(|p| p.webview.webview()) else {
+            return;
+        };
+        let webview = view.clone();
+        view.run_javascript(
+            "[window.innerWidth, window.innerHeight, window.devicePixelRatio]",
+            None::<&gtk::gio::Cancellable>,
+            move |result| {
+                if stage.get() != ProbeStage::Resize || native.borrow().is_none() {
+                    return;
+                }
+                let Some((width, height, ratio)) = result
+                    .ok()
+                    .and_then(|v| v.js_value())
+                    .and_then(|v| v.to_json(0))
+                    .and_then(|v| serde_json::from_str::<(i32, i32, f64)>(&v).ok())
+                else {
+                    complete(&app, &native, "invalid WebKit viewport result".into());
+                    return;
+                };
+                // Compare in GTK logical pixels, allowing CSS rounding.
+                let scale = ratio / f64::from(webview.scale_factor());
+                let matches = |css: i32, gtk: i32| {
+                    css > 0
+                        && gtk > 0
+                        && scale > 0.0
+                        && (f64::from(css) * scale - f64::from(gtk)).abs() <= scale
+                };
+                let allocated = (webview.allocated_width(), webview.allocated_height());
+                let host = native
+                    .borrow()
+                    .as_ref()
+                    .map(|p| (p.host.0.allocated_width(), p.host.0.allocated_height()))
+                    .unwrap();
+                let (dx, dy) = if before.is_some() { (48, 32) } else { (0, 0) };
+                let mut before = before;
+                if allocated == (host.0 - dx, host.1 - dy)
+                    && matches(width, allocated.0)
+                    && matches(height, allocated.1)
+                {
+                    if let Some(initial) = before {
+                        if initial != allocated {
+                            println!(
+                                "probe: WebKit viewport resized from {initial:?} to {allocated:?}"
+                            );
+                            stage.set(ProbeStage::Cookies);
+                            begin_cookie_probe(&app, &native, &webview);
+                            return;
+                        }
+                    } else {
+                        before = Some(allocated);
+                        webview.set_margin_end(48);
+                        webview.set_margin_bottom(32);
+                    }
+                }
+                gtk::glib::timeout_add_local_once(Duration::from_millis(50), move || {
+                    check_viewport(app, native, stage, before);
+                });
+            },
+        );
     }
 
     fn fixture_response(
