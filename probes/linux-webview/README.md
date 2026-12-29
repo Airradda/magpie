@@ -23,3 +23,20 @@ that cookie for one URL through WebKitGTK's asynchronous cookie API, then
 explicitly drop the WebView before quitting GPUI. The callback sequence has a twelve-second timeout. Exit status 0 means all stages completed, 1 indicates failure or interruption, and 2 means the required Wayland backend is unavailable.
 
 A successful run does not demonstrate same-window composition, login, persistent profiles, request observation or hardware video playback.
+
+## Viewport validation
+
+After the second navigation the probe checks the JavaScript viewport against
+the GTK allocation, then adds 48 logical pixels of end margin and 32 of bottom
+margin to the WebView. It waits for both GTK and WebKit to reflect the change
+before starting the cookie checks. It measures the GTK content box inside the window each
+time because a Wayland compositor can retile the window during startup.
+The box excludes client-side titlebars and borders. The comparison accounts
+for device pixel ratio and GTK scale. Set `GTK_CSD=1` for a decorated test run.
+
+On the software Wayland run, GDK initially reported an unset resolution
+of -1 and WebKit reported negative viewport sizes. The probe supplies 96 DPI
+only when GDK reports a nonpositive resolution. This affects the probe
+process only. With that fallback a run measured 480×987 followed by 432×955
+logical pixels and passed both cookie assertions. The test covers child
+allocation in the standalone GTK host. CE and GTK remain separate windows.
