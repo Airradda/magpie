@@ -115,3 +115,19 @@ checks the chosen destination before fetching it. The selected variant
 must meet the bounded MPEG-TS requirements above. External rendition
 groups and nested masters are unsupported. Selection happens once, with
 no codec probing, network speed measurement or switching during playback.
+
+## WebVTT subtitles
+
+Call `media.load_webvtt(url)` on the runtime owner thread to fetch an
+external subtitle file using the same modifier as the selected video.
+The URL must pass the session allowlist. The loader accepts a complete
+HTTP 200 response with UTF-8 WebVTT data up to 1 MiB. It checks the size
+after the HTTP worker applies its normal per-response limit. GStreamer's
+subparse plugin extracts plain text and timing. A track with no usable
+cues returns an error.
+
+The returned track can outlive the runtime. Use `track.at(video.position())`
+to iterate over the active strings after playback starts or seeks. Start
+times are inclusive and end times exclusive. Treat the strings as untrusted
+plain text. This API does not render captions, preserve layout or styling,
+choose a language or load segmented subtitle playlists.
