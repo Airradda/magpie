@@ -29,9 +29,10 @@ A successful run does not demonstrate same-window composition, login, persistent
 After the second navigation the probe checks the JavaScript viewport against
 the GTK allocation, then adds 48 logical pixels of end margin and 32 of bottom
 margin to the WebView. It waits for both GTK and WebKit to reflect the change
-before starting the cookie checks. It measures the current host window each
+before starting the cookie checks. It measures the GTK content box inside the window each
 time because a Wayland compositor can retile the window during startup.
-The comparison accounts for device pixel ratio and GTK scale.
+The box excludes client-side titlebars and borders. The comparison accounts
+for device pixel ratio and GTK scale. Set `GTK_CSD=1` for a decorated test run.
 
 On the software Wayland run, GDK initially reported an unset resolution
 of -1 and WebKit reported negative viewport sizes. The probe supplies 96 DPI

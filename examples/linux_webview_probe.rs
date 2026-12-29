@@ -21,7 +21,7 @@ mod linux {
         App, AppContext as _, AsyncApp, Bounds, Context, Render, Window, WindowBounds,
         WindowOptions, div, prelude::*, px, rgb, size,
     };
-    use gtk::prelude::{GtkWindowExt as _, WidgetExt as _};
+    use gtk::prelude::{ContainerExt as _, GtkWindowExt as _, WidgetExt as _};
     use javascriptcore::ValueExt as _;
     use webkit2gtk::{
         CookieManagerExt as _, LoadEvent, WebViewExt as _, WebsiteDataManagerExt as _,
@@ -47,7 +47,8 @@ mod linux {
 
     struct NativeProbe {
         webview: WebView,
-        host: HostWindow,
+        content: gtk::Box,
+        _host: HostWindow,
     }
 
     // Field drop order releases Wry before closing its GTK container.
@@ -143,7 +144,20 @@ mod linux {
         let host = HostWindow(gtk::Window::new(gtk::WindowType::Toplevel));
         host.0.set_default_size(480, 280);
         host.0.set_title("Magpie WebView probe");
-        let webview = builder.build_gtk(&host.0)?;
+        // Some compositors suppress the default GTK titlebar even with CSD requested.
+        if std::env::var("GTK_CSD").as_deref() == Ok("1") {
+            let header = gtk::HeaderBar::builder()
+                .title("Magpie WebView probe")
+                .show_close_button(true)
+                .visible(true)
+                .build();
+            host.0.set_titlebar(Some(&header));
+        }
+        // GtkWindow includes client-side decorations. Only the content box
+        // is available to the WebView, including its test margins.
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        host.0.add(&content);
+        let webview = builder.build_gtk(&content)?;
         let weak_native = Rc::downgrade(&native);
         let close_app = cx.to_async();
         host.0.connect_delete_event(move |_, _| {
@@ -237,7 +251,11 @@ mod linux {
         });
 
         host.0.show_all();
-        native.replace(Some(NativeProbe { webview, host }));
+        native.replace(Some(NativeProbe {
+            webview,
+            content,
+            _host: host,
+        }));
         schedule_timeout(cx.to_async(), native);
         Ok(())
     }
@@ -282,14 +300,14 @@ mod linux {
                         && (f64::from(css) * scale - f64::from(gtk)).abs() <= scale
                 };
                 let allocated = (webview.allocated_width(), webview.allocated_height());
-                let host = native
+                let content = native
                     .borrow()
                     .as_ref()
-                    .map(|p| (p.host.0.allocated_width(), p.host.0.allocated_height()))
+                    .map(|p| (p.content.allocated_width(), p.content.allocated_height()))
                     .unwrap();
                 let (dx, dy) = if before.is_some() { (48, 32) } else { (0, 0) };
                 let mut before = before;
-                if allocated == (host.0 - dx, host.1 - dy)
+                if allocated == (content.0 - dx, content.1 - dy)
                     && matches(width, allocated.0)
                     && matches(height, allocated.1)
                 {
