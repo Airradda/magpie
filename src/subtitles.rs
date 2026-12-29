@@ -39,17 +39,26 @@ impl MediaSession<'_> {
     }
 }
 
-fn parse(mut bytes: Vec<u8>) -> Result<SubtitleTrack> {
+fn parse(bytes: Vec<u8>) -> Result<SubtitleTrack> {
     ensure!(bytes.len() <= 1024 * 1024, "WebVTT exceeds 1 MiB");
-    let text = std::str::from_utf8(&bytes)?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let header = text.lines().next().unwrap_or_default();
+    let mut text = String::from_utf8(bytes)?;
+    // Give header validation and subparse the same WebVTT line boundaries.
+    if text.contains('\r') {
+        text = text.replace("\r\n", "\n").replace('\r', "\n");
+    }
+    let header = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .lines()
+        .next()
+        .unwrap_or_default();
     ensure!(
         header == "WEBVTT" || header.starts_with("WEBVTT ") || header.starts_with("WEBVTT\t"),
         "missing WebVTT header"
     );
     ensure!(!text.contains('\0'), "NUL in WebVTT");
     // Finish the final cue even when the file ends without a blank line.
+    let mut bytes = text.into_bytes();
     bytes.extend_from_slice(b"\n\n");
     gst::init()?;
     let pipeline = gst::parse::launch(
@@ -112,6 +121,19 @@ fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_all_webvtt_line_endings() {
+        for ending in ["\r", "\n", "\r\n"] {
+            let input = ["WEBVTT", "", "00:00:01.000 --> 00:00:03.000", "Hello", ""].join(ending);
+            let track = parse(input.into_bytes()).unwrap();
+            assert_eq!(
+                track.at(Duration::from_secs(1)).collect::<Vec<_>>(),
+                ["Hello"]
+            );
+        }
+    }
+
     #[test]
     fn overlapping_cues_survive_backward_seeks() {
         let track=parse(b"WEBVTT\r\n\r\n00:00:01.000 --> 00:00:03.000\r\nOne\r\n\r\n00:00:02.000 --> 00:00:04.000\r\nTwo".to_vec()).unwrap();
