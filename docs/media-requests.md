@@ -52,7 +52,7 @@ after success. JavaScript has no control over the local filename.
 The API blocks its caller and buffers each response up to the configured
 limit. Keep it off the CE UI thread. It covers individual requests, including
 manifest, segment, subtitle, direct file and download chunk GETs. It does
-not parse playlists, manage a download queue or resume interrupted jobs.
+not manage a download queue or resume interrupted jobs.
 
 ## Direct WebM playback
 
@@ -79,3 +79,24 @@ loopback URL and header, unloads the runtime, seeks and reads a decoded frame.
 It also checks that dropping the player stops the pipeline. The app window
 does not yet display the player. The test does not cover GPU presentation,
 audio, live providers, adaptive playlists or segment scheduling.
+
+## Bounded HLS playback
+
+Use `media.play_hls_vod(url)` with a single completed media playlist and
+continuous unencrypted MPEG-TS segments. The same source modifier handles
+the playlist and each segment. Relative references resolve against the final
+playlist URL. The host checks the full playlist and its destinations before
+fetching segments, then checks each rewritten URL through the media session.
+
+This path buffers up to 256 segments in order before starting playback.
+The combined transport stream must fit the session response limit. Each
+segment must contain whole 188-byte TS packets. Segment URLs are limited
+to 16 KiB each. The pipeline normalizes TS output to 30 fps because the
+player rejects an unknown frame rate. This can duplicate or drop frames.
+Direct WebM playback keeps its existing rate negotiation.
+
+Live playlists, variant selection, encryption, byte ranges, discontinuities
+and fragmented MP4 are unsupported. The native playback test also needs
+GStreamer OpenH264 encoding, H.264 decoding, MPEG-TS and HLS plugins.
+It generates a silent test pattern and verifies playback past two seconds
+after unloading the runtime. It does not test network adaptation or UI display.
