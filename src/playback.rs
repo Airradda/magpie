@@ -27,6 +27,13 @@ impl MediaSession<'_> {
         play(response.body, "video/webm")
     }
 
+    /// Pick the highest advertised peak bandwidth within the cap (bits per
+    /// second), then play that one self-contained MPEG-TS variant.
+    pub fn play_hls_master_vod(&self, url: &str, max_bps: u64) -> Result<Video> {
+        let selected = self.hls_variant(url, max_bps)?;
+        self.play_hls_vod(selected.as_str())
+    }
+
     /// Buffer a finite, continuous MPEG-TS media playlist through this session.
     pub fn play_hls_vod(&self, url: &str) -> Result<Video> {
         play(self.hls_transport_stream(url)?, "video/mpegts")

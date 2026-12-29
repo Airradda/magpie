@@ -95,8 +95,23 @@ to 16 KiB each. The pipeline normalizes TS output to 30 fps because the
 player rejects an unknown frame rate. This can duplicate or drop frames.
 Direct WebM playback keeps its existing rate negotiation.
 
-Live playlists, variant selection, encryption, byte ranges, discontinuities
+Live playlists, automatic switching, encryption, byte ranges, discontinuities
 and fragmented MP4 are unsupported. The native playback test also needs
 GStreamer OpenH264 encoding, H.264 decoding, MPEG-TS and HLS plugins.
 It generates a silent test pattern and verifies playback past two seconds
 after unloading the runtime. It does not test network adaptation or UI display.
+
+### Selecting a variant from a master playlist
+
+Use `media.play_hls_master_vod(url, max_bps)` for a master playlist up to
+1 MiB with self-contained variants. The host picks the highest advertised
+peak BANDWIDTH at or below the positive bits-per-second limit. The first
+entry wins ties. AVERAGE-BANDWIDTH does not affect selection. If no variant
+fits, the call fails before requesting a media playlist.
+
+The same modifier processes the master, the selected playlist and every
+segment. Relative URLs use the final response URL at each level. The host
+checks the chosen destination before fetching it. The selected variant
+must meet the bounded MPEG-TS requirements above. External rendition
+groups and nested masters are unsupported. Selection happens once, with
+no codec probing, network speed measurement or switching during playback.

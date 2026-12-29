@@ -46,14 +46,21 @@ fn test_pattern(hls: bool) -> Vec<(String, Vec<u8>)> {
         return vec![("/modified".into(), std::fs::read(path).unwrap())];
     }
     let playlist = std::fs::read_to_string(dir.path().join("playlist.m3u8")).unwrap();
-    let mut resources = vec![("/modified/list.m3u8".into(), playlist.as_bytes().to_vec())];
+    let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlarge.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=400000\nmedium/list.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nsmall.m3u8\n";
+    let mut resources = vec![
+        ("/modified/master.m3u8".into(), master.to_vec()),
+        (
+            "/modified/medium/list.m3u8".into(),
+            playlist.as_bytes().to_vec(),
+        ),
+    ];
     for name in playlist.lines().filter(|l| l.starts_with("segment")) {
         resources.push((
-            format!("/modified/{name}"),
+            format!("/modified/medium/{name}"),
             std::fs::read(dir.path().join(name)).unwrap(),
         ));
     }
-    assert!(resources.len() >= 3);
+    assert!(resources.len() >= 4);
     resources
 }
 
@@ -73,7 +80,7 @@ fn playback(hls: bool) {
     let url = format!(
         "http://{}/original{}",
         listener.local_addr().unwrap(),
-        if hls { "/list.m3u8" } else { "" }
+        if hls { "/master.m3u8" } else { "" }
     );
     listener.set_nonblocking(true).unwrap();
     let server = thread::spawn(move || {
@@ -132,7 +139,7 @@ fn playback(hls: bool) {
         .media_session(&runtime, &runtime.call_source("clip", &[]).unwrap())
         .unwrap();
     let video = if hls {
-        media.play_hls_vod(&url)
+        media.play_hls_master_vod(&url, 500_000)
     } else {
         media.play_webm(&url)
     }
