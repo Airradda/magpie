@@ -1,4 +1,4 @@
-//! Bounded direct-file playback. GStreamer receives bytes, never a provider URL.
+//! Bounded media playback. GStreamer receives bytes, never a provider URL.
 use crate::http::media::MediaSession;
 use anyhow::{Context, Result, ensure};
 use gpui_video_player::{Video, gst};
@@ -24,14 +24,27 @@ impl MediaSession<'_> {
             response.body.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
             "missing WebM EBML header"
         );
-        play(response.body)
+        play(response.body, "video/webm")
+    }
+
+    /// Buffer a finite, continuous MPEG-TS media playlist through this session.
+    pub fn play_hls_vod(&self, url: &str) -> Result<Video> {
+        play(self.hls_transport_stream(url)?, "video/mpegts")
     }
 }
 
-fn play(bytes: Vec<u8>) -> Result<Video> {
+fn play(bytes: Vec<u8>, format: &'static str) -> Result<Video> {
     gst::init()?;
+    // Transport streams can report 0/1, which the player cannot accept.
+    let rate = if format == "video/mpegts" {
+        "videorate ! capsfilter caps=video/x-raw,framerate=30/1 ! "
+    } else {
+        ""
+    };
     let sink_bin = gst::parse::bin_from_description(
-        "videoconvert ! videoscale ! video/x-raw,format=NV12,pixel-aspect-ratio=1/1,width=(int)[4,16384,4],height=(int)[2,16384,2] ! appsink name=gpui_video drop=true max-buffers=3 enable-last-sample=false",
+        &format!(
+            "videoconvert ! videoscale ! {rate}video/x-raw,format=NV12,pixel-aspect-ratio=1/1,width=(int)[4,16384,4],height=(int)[2,16384,2] ! appsink name=gpui_video drop=true max-buffers=3 enable-last-sample=false"
+        ),
         true,
     )?;
     let sink = sink_bin
@@ -48,16 +61,20 @@ fn play(bytes: Vec<u8>) -> Result<Video> {
     let data = gst::Buffer::from_mut_slice(bytes);
     pipeline.connect("source-setup", false, move |args| {
         if let Ok(src) = args[1].get::<AppSrc>() {
-            install_source(&src, data.clone());
+            install_source(&src, data.clone(), format);
         }
         None
     });
     Ok(Video::from_gst_pipeline(pipeline, sink, None)?)
 }
 
-fn install_source(src: &AppSrc, data: gst::Buffer) {
+fn install_source(src: &AppSrc, data: gst::Buffer, format: &'static str) {
     let size = data.size();
-    src.set_caps(Some(&gst::Caps::builder("video/webm").build()));
+    let mut caps = gst::Caps::builder(format);
+    if format == "video/mpegts" {
+        caps = caps.field("systemstream", true).field("packetsize", 188i32);
+    }
+    src.set_caps(Some(&caps.build()));
     src.set_format(gst::Format::Bytes);
     src.set_size(size as i64);
     src.set_stream_type(AppStreamType::Seekable);

@@ -1,5 +1,6 @@
 //! Bounded, synchronous media GETs on the plugin owner thread.
 mod download;
+mod hls;
 pub use download::DownloadError;
 
 use super::{HttpBridge, HttpPackage, WorkerReply, parse_allowed_url};
