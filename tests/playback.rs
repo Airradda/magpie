@@ -75,11 +75,18 @@ fn modified_hls_playlist_and_segments_decode_after_teardown() {
 }
 
 fn playback(hls: bool) {
-    let resources = test_pattern(hls);
+    let mut resources = test_pattern(hls);
+    resources.push((
+        "/modified/captions.vtt".into(),
+        "WEBVTT\n\n00:00:00.200 --> 00:00:01.000\nFirst\n\n00:00:01.000 --> 00:00:03.500\nCafé"
+            .as_bytes()
+            .to_vec(),
+    ));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
     let url = format!(
         "http://{}/original{}",
-        listener.local_addr().unwrap(),
+        address,
         if hls { "/master.m3u8" } else { "" }
     );
     listener.set_nonblocking(true).unwrap();
@@ -144,9 +151,22 @@ fn playback(hls: bool) {
         media.play_webm(&url)
     }
     .unwrap();
+    let captions = media
+        .load_webvtt(&format!("http://{address}/original/captions.vtt"))
+        .unwrap();
     server.join().unwrap();
     drop(media);
     runtime.unload().unwrap();
+    assert_eq!(captions.at(Duration::ZERO).count(), 0);
+    assert_eq!(
+        captions.at(Duration::from_secs(1)).collect::<Vec<_>>(),
+        ["Café"]
+    );
+    assert_eq!(
+        captions.at(Duration::from_millis(200)).collect::<Vec<_>>(),
+        ["First"]
+    );
+    assert_eq!(captions.at(Duration::from_millis(3500)).count(), 0);
     video.take_frame_ready();
     if !hls {
         video.seek(Duration::from_secs(1), true).unwrap();

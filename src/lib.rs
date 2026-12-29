@@ -5,4 +5,5 @@ mod domparser;
 pub mod http;
 mod playback;
 pub mod runtime;
+pub mod subtitles;
 pub mod utilities;
