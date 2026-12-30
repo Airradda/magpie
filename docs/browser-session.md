@@ -189,3 +189,10 @@ when cookie evidence is needed. It uses the session's URL-filtered query,
 propagates backend failures and records only matching names. A successful
 query can still leave requirements outstanding. Name coverage does not
 establish that a provider accepts a session.
+
+After installing a scoped observer during setup, call
+`LoginAttempt::set_header_source` with its ID and host-approved scope before
+draining events. Only matching request starts contribute header names. Empty
+fields and the Grayjay Authorization placeholder `undefined` are ignored.
+The tracker stores no values. The original events still contain sensitive
+fields and must stay host-side. Clear the source when stopping observation.
