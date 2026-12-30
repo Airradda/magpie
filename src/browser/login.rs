@@ -161,10 +161,20 @@ pub struct LoginAttempt<S: super::BrowserSession, G> {
     session: S,
     pub navigation: super::NavigationId,
     pending: Option<super::NavigationId>,
+    header_source: Option<(super::ObserverId, super::RequestHeaderScope)>,
     pub requirements: LoginRequirements,
 }
 
 impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
+    /// Select the host-installed observer whose events may satisfy header
+    /// requirements. Passing None stops accepting further header evidence.
+    pub fn set_header_source(
+        &mut self,
+        source: Option<(super::ObserverId, super::RequestHeaderScope)>,
+    ) {
+        self.header_source = source;
+    }
+
     /// Record cookie names for a host-approved HTTPS URL. Never fall back
     /// to the unfiltered cookie jar or return values to the caller.
     pub fn check_cookies(
@@ -207,6 +217,28 @@ impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
         use super::BrowserEvent::*;
         let event = self.session.next_event()?;
         match &event {
+            Some(RequestObserved {
+                observer,
+                event: super::RequestEvent::Started(request),
+            }) if self.session.lifecycle() == super::BrowserLifecycle::Open => {
+                if let Some((expected, scope)) = &self.header_source
+                    && observer == expected
+                {
+                    let owner = &self.session.profile().plugin_id;
+                    for field in &request.request_headers {
+                        let value = field.value.trim();
+                        if value.is_empty()
+                            || (field.name.eq_ignore_ascii_case("authorization")
+                                && value == "undefined")
+                        {
+                            continue;
+                        }
+                        if scope.allows(owner, &request.url, &field.name) {
+                            self.requirements.header(owner, &request.url, &field.name);
+                        }
+                    }
+                }
+            }
             Some(NavigationStarted { navigation, .. }) => self.pending = Some(*navigation),
             Some(NavigationFinished { navigation, url }) if self.pending == Some(*navigation) => {
                 self.pending = None;
@@ -219,6 +251,7 @@ impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
                 self.pending = None;
             }
             Some(Closed) => {
+                self.header_source = None;
                 self.pending = None;
                 self.guard.take();
             }
@@ -265,6 +298,7 @@ impl LoginPlan {
         };
         match session.navigate(request) {
             Ok(navigation) => Ok(LoginAttempt {
+                header_source: None,
                 pending: Some(navigation),
                 guard: Some(guard),
                 session,
