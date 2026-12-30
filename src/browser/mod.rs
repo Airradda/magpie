@@ -9,6 +9,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 use serde_json::Value;
 use thiserror::Error;
 use url::Url;
+mod request_scope;
+pub use request_scope::RequestHeaderScope;
 #[cfg(target_os = "linux")]
 mod profile;
 #[cfg(target_os = "linux")]

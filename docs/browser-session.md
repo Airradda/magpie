@@ -104,3 +104,18 @@ state, navigator/user-agent behavior, and JavaScript-driven browser simulation.
 It does not copy that simulator or claim that a real WebView provides its
 fingerprinting behavior. See the [upstream browser
 builder](https://github.com/futo-org/Grayjay.Desktop/blob/master/Grayjay.ClientServer/Browser/BrowserSimulatorBuilder.cs).
+
+## Request header scope
+
+The host creates a `RequestHeaderScope` for each approved plugin and origin.
+It combines the global names from `headersToFind` with names from exact,
+case-insensitive host matches in `domainHeadersToFind`. Use canonical URL
+host names, without ports or wildcards. Global names still require the same
+plugin, scheme, host and effective port. The scope accepts HTTPS and numeric
+loopback HTTP for local fixtures.
+
+An adapter must use the session owner and actual request URL on every hop
+before copying values. The scope stores names only. It neither grants origin
+approval nor forwards values to plugins. The Linux example exercises this
+filter with synthetic data. Provider configuration loading, redirects and
+production authentication remain outside the probe.
