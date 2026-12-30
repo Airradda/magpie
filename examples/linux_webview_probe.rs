@@ -44,6 +44,29 @@ mod linux {
     // Nonzero until every asynchronous probe stage completes successfully.
     static EXIT_STATUS: AtomicU8 = AtomicU8::new(1);
 
+    struct Phase {
+        root: std::path::PathBuf,
+        id: &'static str,
+        reopen: bool,
+    }
+    static PHASE: std::sync::OnceLock<Phase> = std::sync::OnceLock::new();
+
+    fn verify_profiles() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let exe = std::env::current_exe()?;
+        for action in ["seed", "reopen"] {
+            for id in ["alpha", "beta"] {
+                println!("probe: {action} {id}");
+                let status = std::process::Command::new(&exe)
+                    .args(["--profile-phase", action, id])
+                    .arg(root.path())
+                    .status()?;
+                anyhow::ensure!(status.success(), "{action} {id} failed: {status}");
+            }
+        }
+        Ok(())
+    }
+
     type NativeSlot = Rc<RefCell<Option<NativeProbe>>>;
 
     struct NativeProbe {
@@ -144,9 +167,12 @@ mod linux {
     fn start_probe(native: NativeSlot, cx: &mut Context<ProbeWindow>) -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let profile = BrowserProfile {
-            plugin_id: PluginProfileId("fixture".into()),
+            plugin_id: PluginProfileId(PHASE.get().map_or("fixture", |p| p.id).into()),
             storage: ProfileStorage::Persistent {
-                root_dir: temp.path().join("profiles"),
+                root_dir: PHASE
+                    .get()
+                    .map_or(temp.path(), |p| p.root.as_path())
+                    .join("profiles"),
             },
         };
         let lease = ProfileLease::acquire(&profile)?
@@ -223,8 +249,13 @@ mod linux {
                 let stage = stage.clone();
                 let native = native.clone();
                 let app = app.clone();
+                let mut script = "({fixture: document.querySelector('#fixture').textContent, value: 21 * 2})".to_owned();
+                if let Some(phase) = PHASE.get().filter(|_| expected == "first fixture") {
+                    let prior = if phase.reopen { format!("'{}'",phase.id) } else { "null".into() };
+                    script = format!("(() => {{ if (localStorage.getItem('probe') !== {prior}) return false; localStorage.setItem('probe', '{}'); return {script}; }})()",phase.id);
+                }
                 view.run_javascript(
-                    "({fixture: document.querySelector('#fixture').textContent, value: 21 * 2})",
+                    &script,
                     None::<&gtk::gio::Cancellable>,
                     move |result| {
                         if stage.get() != ProbeStage::JavaScript || native.borrow().is_none() {
@@ -384,12 +415,39 @@ mod linux {
             return;
         };
 
+        if let Some(phase) = PHASE.get() {
+            let app = app.clone();
+            let native = native.clone();
+            let store = manager.clone();
+            manager.cookies(COOKIE_URL, None::<&gtk::gio::Cancellable>, move |result| {
+                let Ok(mut cookies) = result else {
+                    return complete(&app, &native, "initial cookie read failed".into());
+                };
+                let values: Vec<_> = cookies
+                    .iter_mut()
+                    .filter_map(|c| {
+                        (c.name().as_deref() == Some("magpie_probe")).then(|| c.value())
+                    })
+                    .collect();
+                if values.len() != usize::from(phase.reopen)
+                    || (phase.reopen && values[0].as_deref() != Some(phase.id))
+                {
+                    return complete(&app, &native, "unexpected initial profile cookie".into());
+                }
+                write_control(&app, &native, store);
+            });
+        } else {
+            write_control(app, native, manager);
+        }
+    }
+
+    fn write_control(app: &AsyncApp, native: &NativeSlot, manager: webkit2gtk::CookieManager) {
         let mut excluded = soup::Cookie::new(
             "magpie_excluded",
             "private",
             "magpie-probe.test",
             "/private",
-            60,
+            600,
         );
         let app = app.clone();
         let native = native.clone();
@@ -413,10 +471,10 @@ mod linux {
     ) {
         let mut cookie = soup::Cookie::new(
             "magpie_probe",
-            "native-cookie-ok",
+            PHASE.get().map_or("native-cookie-ok", |p| p.id),
             "magpie-probe.test",
             "/",
-            60,
+            600,
         );
         manager.add_cookie(&mut cookie, None::<&gtk::gio::Cancellable>, {
             let manager = manager.clone();
@@ -440,7 +498,8 @@ mod linux {
                         Ok(mut cookies) => {
                             let found = cookies.iter_mut().any(|cookie| {
                                 cookie.name().as_deref() == Some("magpie_probe")
-                                    && cookie.value().as_deref() == Some("native-cookie-ok")
+                                    && cookie.value().as_deref()
+                                        == Some(PHASE.get().map_or("native-cookie-ok", |p| p.id))
                             });
                             if cookies
                                 .iter_mut()
@@ -517,6 +576,34 @@ mod linux {
         if gpui::guess_compositor() != "Wayland" {
             eprintln!("probe: a native Wayland session is required");
             return 2;
+        }
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        match args.as_slice() {
+            [] => (),
+            [flag] if flag == "--verify-profiles" => {
+                return match verify_profiles() {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        eprintln!("probe: {error}");
+                        1
+                    }
+                };
+            }
+            [flag, action, id, root]
+                if flag == "--profile-phase" && (action == "seed" || action == "reopen") =>
+            {
+                let id = match id.to_str() {
+                    Some("alpha") => "alpha",
+                    Some("beta") => "beta",
+                    _ => return 2,
+                };
+                PHASE.get_or_init(|| Phase {
+                    root: root.into(),
+                    id,
+                    reopen: action == "reopen",
+                });
+            }
+            _ => return 2,
         }
         gpui_ce_platform::application().run(|cx: &mut App| {
             cx.on_window_closed(|cx, _| cx.quit()).detach();
