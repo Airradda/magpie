@@ -86,3 +86,9 @@ A second active observer drops itself during its first matching callback.
 It must receive exactly one field from the two-field request, while the
 long-lived observer still receives both. This checks cancellation during
 WebKit's current header iteration as well as disconnection before navigation.
+
+The header probe also prepares a synthetic login plan and applies its
+user-agent override when building Wry. The loopback server requires the
+override on both the HTML and XMLHttpRequest requests. The fixture checks
+`navigator.userAgent` independently. The synthetic HTTPS login URL is
+never loaded. This verifies native configuration without a provider login.

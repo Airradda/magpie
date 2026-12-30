@@ -178,12 +178,27 @@ mod linux {
                     .join("profiles"),
             },
         };
+        const AGENT: &str = "MagpieFixture/1.0";
+        let verify_headers =
+            std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-headers"));
         let lease = ProfileLease::acquire(&profile)?
             .ok_or_else(|| anyhow::anyhow!("expected persistent profile"))?;
         let mut context = wry::WebContext::new(Some(lease.path().to_owned()));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_custom_protocol("magpie-probe".into(), fixture_response)
             .with_url(FIRST_URL);
+        let builder = if verify_headers {
+            // Validate plan construction without navigating to the synthetic HTTPS URL.
+            let plan = magpie::browser::LoginPlan::prepare(profile.clone(), &serde_json::json!({
+                "loginUrl":"https://fixture.invalid/login", "userAgent":AGENT, "headersToFind":["Authorization"]
+            }), |url| url.as_str()=="https://fixture.invalid/login").ok_or_else(|| anyhow::anyhow!("invalid fixture login plan"))?;
+            builder.with_user_agent(
+                plan.user_agent()
+                    .ok_or_else(|| anyhow::anyhow!("missing fixture user agent"))?,
+            )
+        } else {
+            builder
+        };
         let host = HostWindow(gtk::Window::new(gtk::WindowType::Toplevel));
         host.0.set_default_size(480, 280);
         host.0.set_title("Magpie WebView probe");
@@ -219,12 +234,18 @@ mod linux {
 
         let raw_webview = webview.webview();
         use soup::prelude::{ServerExt as _, ServerExtManual as _};
-        let verify_headers =
-            std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-headers"));
         let mut second = SECOND_URL.to_owned();
         let server = if verify_headers {
             let server: soup::Server = gtk::glib::Object::new();
             server.add_handler(None, |_, msg, path, _| {
+                if msg
+                    .request_headers()
+                    .and_then(|h| h.one("User-Agent"))
+                    .as_deref()
+                    != Some(AGENT)
+                {
+                    return msg.set_status(400, None);
+                }
                 let body: &[u8] = match path {
                     "/two.html" => include_bytes!("../probes/linux-webview/fixtures/headers.html"),
                     "/headers"

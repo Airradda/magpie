@@ -6,7 +6,7 @@ request.setRequestHeader("Authorization", "Bearer synthetic");
 request.setRequestHeader("X-Probe", "fixture");
 request.setRequestHeader("X-Unrequested", "ignored");
 request.send();
-if (request.status === 200 && request.responseText === "ok") {
+if (navigator.userAgent === "MagpieFixture/1.0" && request.status === 200 && request.responseText === "ok") {
     document.querySelector("#fixture").textContent = "second fixture";
 }
 </script>
