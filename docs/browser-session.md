@@ -169,3 +169,10 @@ Header requirements need request observation. The returned session has not
 navigated yet. Install scoped observers before submitting the returned request
 and close the session if setup fails. The Linux initial-request hook alone
 does not establish full request observation support.
+
+Use `LoginPlan::start` for managed navigation. Its setup callback installs
+the host's scoped observers and returns a guard held for the attempt.
+The caller must supply the correct observation policy. Setup and navigation
+errors close the session. Explicit cancellation reports close errors, while
+dropping the attempt performs best-effort cleanup. The plan fields are private
+so the approved URL cannot be replaced before managed navigation.

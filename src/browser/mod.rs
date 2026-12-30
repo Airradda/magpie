@@ -11,7 +11,7 @@ use thiserror::Error;
 use url::Url;
 mod completion;
 mod login;
-pub use login::LoginPlan;
+pub use login::{LoginAttempt, LoginPlan};
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub use completion::LoginRequirements;
@@ -674,6 +674,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn login_setup_precedes_navigation_and_releases_profile() {
+        use BrowserCapability::*;
+        let root = tempfile::tempdir().unwrap();
+        let plan = || {
+            let mut profile = options("alpha").profile;
+            profile.storage = ProfileStorage::Persistent {
+                root_dir: root.path().to_owned(),
+            };
+            LoginPlan::prepare(
+                profile,
+                &serde_json::json!({
+                    "loginUrl":"https://example.test/login",
+                    "completionUrl":"https://example.test/done"
+                }),
+                |_| true,
+            )
+            .unwrap()
+        };
+        let mut backend = MockBackend::new([Navigation, PersistentProfileStorage]);
+        assert!(
+            plan()
+                .start(&mut backend, |_| Err::<(), _>(BrowserError::Closed))
+                .is_err()
+        );
+        assert!(backend.persistent_profile_claims.borrow().is_empty());
+        let mut attempt = plan()
+            .start(&mut backend, |session| {
+                assert!(session.next_event()?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        let id = attempt.navigation;
+        assert!(
+            matches!(attempt.session().next_event().unwrap(),Some(BrowserEvent::NavigationStarted{navigation,..}) if navigation==id)
+        );
+        attempt.cancel().unwrap();
+        assert!(backend.persistent_profile_claims.borrow().is_empty());
+        drop(plan().start(&mut backend, |_| Ok(())).unwrap());
+        assert!(backend.persistent_profile_claims.borrow().is_empty());
+    }
     fn cookie(name: &str) -> BrowserCookie {
         BrowserCookie {
             name: name.into(),
