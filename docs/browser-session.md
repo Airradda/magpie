@@ -119,3 +119,11 @@ before copying values. The scope stores names only. It neither grants origin
 approval nor forwards values to plugins. The Linux example exercises this
 filter with synthetic data. Provider configuration loading, redirects and
 production authentication remain outside the probe.
+
+Pass the selected Grayjay authentication object to
+`RequestHeaderScope::from_authentication`. The caller supplies the approved
+origin separately. Neither a login URL nor a domain key grants permission to
+observe an origin. Missing or null lists contribute no names. Malformed field
+shapes reject the scope. The Wayland header probe uses this same entry point
+with synthetic configuration. The host still needs to select the appropriate
+authentication object for a real provider.

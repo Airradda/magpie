@@ -245,15 +245,16 @@ mod linux {
         let owner = profile.plugin_id.clone();
         let scope = if verify_headers {
             Some(
-                magpie::browser::RequestHeaderScope::new(
+                magpie::browser::RequestHeaderScope::from_authentication(
                     owner.clone(),
                     &url::Url::parse(&second)?,
-                    &["authorization".into()].into(),
-                    &[
-                        ("127.0.0.1".into(), ["x-probe".into()].into()),
-                        ("other.invalid".into(), ["x-unrequested".into()].into()),
-                    ]
-                    .into(),
+                    &serde_json::json!({
+                        "headersToFind": ["Authorization"],
+                        "domainHeadersToFind": {
+                            "127.0.0.1": ["X-Probe"],
+                            "other.invalid": ["X-Unrequested"]
+                        }
+                    }),
                 )
                 .ok_or_else(|| anyhow::anyhow!("invalid fixture scope"))?,
             )
