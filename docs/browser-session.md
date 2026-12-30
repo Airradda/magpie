@@ -153,3 +153,12 @@ configured suffix is `?*`, which ignores the query only. No configured
 conditions means no automatic completion. A satisfied tracker alone cannot
 authorize a session. The caller still validates the collected state and
 handles user cancellation. The production login window is not wired yet.
+
+## Preparing a login
+
+`LoginPlan::prepare` combines the host-selected profile, optional user-agent
+override, initial HTTPS navigation and completion requirements for one attempt.
+The host must approve the parsed login URL independently. Invalid inputs and
+denied URLs return no plan. Empty user-agent overrides use the browser default.
+Pass the options to the factory before navigating. This helper performs no
+navigation and grants no redirect or request-observation permissions.
