@@ -242,31 +242,39 @@ mod linux {
             None
         };
         let target = second.replace("/two.html", "/headers");
+        let owner = profile.plugin_id.clone();
+        let scope = if verify_headers {
+            Some(
+                magpie::browser::RequestHeaderScope::new(
+                    owner.clone(),
+                    &url::Url::parse(&second)?,
+                    &["authorization".into()].into(),
+                    &[
+                        ("127.0.0.1".into(), ["x-probe".into()].into()),
+                        ("other.invalid".into(), ["x-unrequested".into()].into()),
+                    ]
+                    .into(),
+                )
+                .ok_or_else(|| anyhow::anyhow!("invalid fixture scope"))?,
+            )
+        } else {
+            None
+        };
         let observed = Rc::new(Cell::new(false));
         raw_webview.connect_resource_load_started({
             let observed = observed.clone();
             move |_, _, request| {
                 if verify_headers && request.uri().as_deref() == Some(target.as_str()) {
                     observed.set(request.http_headers().is_some_and(|headers| {
-                        use magpie::browser::HeaderCapture;
-                        let global = HeaderCapture::Named(["authorization".into()].into());
-                        let domains = [
-                            ("127.0.0.1", HeaderCapture::Named(["x-probe".into()].into())),
-                            (
-                                "other.invalid",
-                                HeaderCapture::Named(["x-unrequested".into()].into()),
-                            ),
-                        ];
+                        let Some(scope) = scope.as_ref() else {
+                            return false;
+                        };
                         let Ok(url) = url::Url::parse(&target) else {
                             return false;
                         };
                         let mut selected = std::collections::BTreeMap::new();
                         headers.foreach(|name, value| {
-                            if global.matches(name)
-                                || domains.iter().any(|(host, scope)| {
-                                    url.host_str() == Some(*host) && scope.matches(name)
-                                })
-                            {
+                            if scope.allows(&owner, &url, name) {
                                 selected.insert(name.to_ascii_lowercase(), value.to_owned());
                             }
                         });
