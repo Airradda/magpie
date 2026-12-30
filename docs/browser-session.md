@@ -137,3 +137,19 @@ borrowed names and values. Keep them out of logs and plugin JavaScript.
 This hook does not implement the full BrowserSession request event stream.
 It provides no guarantee for redirect hops or fields added later by WebKit.
 Other platforms have no equivalent hook in Magpie yet.
+
+## Login requirement tracking
+
+Create a fresh `LoginRequirements` for each attempt and discard it on
+cancellation or close. Feed only successful top-level navigations, applicable
+cookie names and accepted header names from host-approved requests. The
+tracker checks the profile ID. It relies on the caller to enforce origin
+approval and isolate attempts within the same profile.
+
+All configured conditions must be met. Cookie names are case-sensitive.
+Header names and exact domain keys are ASCII case-insensitive. Completion
+URLs require HTTPS and match parsed URLs including queries unless the
+configured suffix is `?*`, which ignores the query only. No configured
+conditions means no automatic completion. A satisfied tracker alone cannot
+authorize a session. The caller still validates the collected state and
+handles user cancellation. The production login window is not wired yet.
