@@ -14,6 +14,15 @@ pub struct LoginRequirements {
 }
 
 impl LoginRequirements {
+    pub(super) fn owner(&self) -> &PluginProfileId {
+        &self.owner
+    }
+    pub(super) fn needs_cookies(&self) -> bool {
+        !self.cookies.is_empty()
+    }
+    pub(super) fn needs_headers(&self) -> bool {
+        !self.headers.is_empty() || !self.domains.is_empty()
+    }
     /// Reject configurations without any observable success condition.
     pub fn new(owner: PluginProfileId, config: &serde_json::Value) -> Option<Self> {
         #[derive(Deserialize)]

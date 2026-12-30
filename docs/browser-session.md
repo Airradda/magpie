@@ -162,3 +162,10 @@ The host must approve the parsed login URL independently. Invalid inputs and
 denied URLs return no plan. Empty user-agent overrides use the browser default.
 Pass the options to the factory before navigating. This helper performs no
 navigation and grants no redirect or request-observation permissions.
+
+Use `LoginPlan::open` to check both the factory and the opened session against
+the plan. Cookie requirements need native URL filtering and cookie access.
+Header requirements need request observation. The returned session has not
+navigated yet. Install scoped observers before submitting the returned request
+and close the session if setup fails. The Linux initial-request hook alone
+does not establish full request observation support.

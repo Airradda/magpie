@@ -96,3 +96,54 @@ mod tests {
         }
     }
 }
+
+impl LoginPlan {
+    /// Open without navigating so the caller can install observers first.
+    pub fn open<F: super::BrowserSessionFactory>(
+        self,
+        factory: &mut F,
+    ) -> super::BrowserResult<(F::Session, NavigationRequest, LoginRequirements)> {
+        use super::{BrowserCapability::*, BrowserError, BrowserSession, ProfileStorage};
+        if self.requirements.owner() != &self.options.profile.plugin_id {
+            return Err(BrowserError::InvalidCommand(
+                "login profile mismatch".into(),
+            ));
+        }
+        let mut required = vec![Navigation];
+        if self.options.user_agent.is_some() {
+            required.push(UserAgentConfiguration);
+        }
+        if matches!(
+            self.options.profile.storage,
+            ProfileStorage::Persistent { .. }
+        ) {
+            required.push(PersistentProfileStorage);
+        }
+        if self.requirements.needs_cookies() {
+            required.extend([CookieAccess, CookieUrlFiltering]);
+        }
+        if self.requirements.needs_headers() {
+            required.push(RequestObservation);
+        }
+        let check = |caps: super::BrowserCapabilities| {
+            required
+                .iter()
+                .copied()
+                .find(|cap| !caps.supports(*cap))
+                .map_or(Ok(()), |cap| Err(BrowserError::Unsupported(cap)))
+        };
+        check(factory.capabilities())?;
+        let profile = self.options.profile.clone();
+        let mut session = factory.open(self.options)?;
+        let result = if session.profile() != &profile {
+            Err(BrowserError::Backend("unexpected login profile".into()))
+        } else {
+            check(session.capabilities())
+        };
+        if let Err(error) = result {
+            session.close()?;
+            return Err(error);
+        }
+        Ok((session, self.navigation, self.requirements))
+    }
+}
