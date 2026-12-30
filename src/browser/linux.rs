@@ -2,6 +2,7 @@
 
 use super::{PluginProfileId, RequestHeaderScope};
 use gtk::glib::{SignalHandlerId, WeakRef, prelude::ObjectExt};
+use std::rc::Rc;
 use url::Url;
 use webkit2gtk::{URIRequestExt, WebViewExt};
 use wry::WebViewExtUnix;
@@ -10,6 +11,7 @@ use wry::WebViewExtUnix;
 /// coverage or access to headers added later by the network process.
 #[must_use = "dropping the observer disconnects it"]
 pub struct RequestHeaderObserver {
+    _lifetime: Rc<()>,
     view: WeakRef<webkit2gtk::WebView>,
     handler: Option<SignalHandlerId>,
 }
@@ -25,6 +27,8 @@ impl RequestHeaderObserver {
         on_field: impl Fn(&str, &str) + 'static,
     ) -> Self {
         let view = webview.webview();
+        let lifetime = Rc::new(());
+        let active = Rc::downgrade(&lifetime);
         let handler = view.connect_resource_load_started(move |_, _, request| {
             let Some(url) = request.uri().and_then(|uri| Url::parse(&uri).ok()) else {
                 return;
@@ -33,12 +37,14 @@ impl RequestHeaderObserver {
                 return;
             };
             headers.foreach(|name, value| {
-                if scope.allows(&owner, &url, name) {
+                // Disconnecting a signal cannot stop an in-flight foreach.
+                if active.upgrade().is_some() && scope.allows(&owner, &url, name) {
                     on_field(name, value);
                 }
             });
         });
         Self {
+            _lifetime: lifetime,
             view: view.downgrade(),
             handler: Some(handler),
         }

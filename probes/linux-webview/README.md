@@ -81,3 +81,8 @@ The custom protocol alone did not expose the expected headers in this test.
 Wry navigation callbacks alone cannot verify a subresource request. This
 Linux probe does not enable production capture or establish coverage for
 redirects, browser-added credentials, other platforms or real provider login.
+
+A second active observer drops itself during its first matching callback.
+It must receive exactly one field from the two-field request, while the
+long-lived observer still receives both. This checks cancellation during
+WebKit's current header iteration as well as disconnection before navigation.
