@@ -94,10 +94,10 @@ UI thread.
 ## Current status
 
 The repository implements the contract helpers and a deferred-completion mock.
-It has no native WebView, authentication/header capture, or production caller
-yet. Native Wry behavior, persistent browser state, URL-scoped cookie behavior,
-and request capture remain unverified and need adapter-level tests when that
-work lands.
+The standalone Wayland probe verifies URL-filtered cookies and cross-process
+profile isolation for cookies and localStorage. See the [probe instructions](../probes/linux-webview/README.md).
+A production native BrowserSession adapter, login flow and request-header
+capture still need implementation and adapter-level tests.
 
 The shape covers Grayjay's public desktop browser needs, including URL-scoped
 state, navigator/user-agent behavior, and JavaScript-driven browser simulation.
