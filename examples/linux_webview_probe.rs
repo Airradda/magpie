@@ -70,6 +70,7 @@ mod linux {
     type NativeSlot = Rc<RefCell<Option<NativeProbe>>>;
 
     struct NativeProbe {
+        _one_shot: Rc<RefCell<Option<magpie::browser::linux::RequestHeaderObserver>>>,
         _observer: Option<magpie::browser::linux::RequestHeaderObserver>,
         webview: WebView,
         content: gtk::Box,
@@ -251,6 +252,8 @@ mod linux {
         };
         // Bits 0 and 1 mark the expected fields. Any higher bit fails the probe.
         let observed = Rc::new(Cell::new(0u8));
+        let one_shot = Rc::new(RefCell::new(None));
+        let deliveries = Rc::new(Cell::new(0usize));
         let observer = if verify_headers {
             use magpie::browser::{RequestHeaderScope, linux::RequestHeaderObserver};
             let owner = profile.plugin_id.clone();
@@ -270,6 +273,20 @@ mod linux {
                 make_scope()?,
                 move |_, _| stale.set(255),
             ));
+            // Cancel inside the first callback while WebKit is still enumerating fields.
+            let slot = Rc::downgrade(&one_shot);
+            let count = deliveries.clone();
+            one_shot.replace(Some(RequestHeaderObserver::attach(
+                &webview,
+                owner.clone(),
+                make_scope()?,
+                move |_, _| {
+                    count.set(count.get() + 1);
+                    if let Some(slot) = slot.upgrade() {
+                        slot.borrow_mut().take();
+                    }
+                },
+            )));
             let fields = observed.clone();
             Some(RequestHeaderObserver::attach(
                 &webview,
@@ -318,6 +335,10 @@ mod linux {
                     _ => return,
                 };
                 stage.set(ProbeStage::JavaScript);
+                if expected == "second fixture" && verify_headers && deliveries.get() != 1 {
+                    complete(&app, &native, format!("one-shot observer received {} fields", deliveries.get()));
+                    return;
+                }
                 if expected == "second fixture" && verify_headers && observed.get() != 3 {
                     complete(&app, &native, "unexpected header selection or observer lifetime".into());
                     return;
@@ -381,6 +402,7 @@ mod linux {
             _lease: lease,
             _temp: temp,
             _server: server,
+            _one_shot: one_shot,
             _observer: observer,
         }));
         schedule_timeout(cx.to_async(), native);
