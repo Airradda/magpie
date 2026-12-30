@@ -62,11 +62,16 @@ It rejects an already-bound location with `PersistentProfileInUse`. A second
 open for the same plugin therefore fails until the first session closes. Two
 valid plugin IDs map to different child paths.
 
-This makes the collision and concurrent-use policy part of the contract. The
-mock tests cover the derivation and claim behavior. They do not prove native
-cookie, credential, or storage isolation. The eventual native adapter still
-owns filesystem creation, canonicalization failure handling, context lifetime,
-and platform storage behavior.
+On Linux, `ProfileLease::acquire` creates private directories beneath a
+host-controlled root. The root and plugin directory must belong to the
+effective user and allow no group or other access. Protect the root and
+its ancestors from replacement. Plugin directory symlinks and non-UTF-8
+paths are rejected. Root aliases resolve to the same advisory lock.
+
+Every cooperating process must acquire this lock before using WebKit
+storage. Keep the lease until the WebView and its dedicated WebContext
+are released. The probe uses a temporary root. Restoring cookies and
+local storage across native sessions still requires validation.
 
 ## Request observation and lifecycle
 

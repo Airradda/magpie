@@ -23,6 +23,7 @@ mod linux {
     };
     use gtk::prelude::{ContainerExt as _, GtkWindowExt as _, WidgetExt as _};
     use javascriptcore::ValueExt as _;
+    use magpie::browser::{BrowserProfile, PluginProfileId, ProfileLease, ProfileStorage};
     use webkit2gtk::{
         CookieManagerExt as _, LoadEvent, WebViewExt as _, WebsiteDataManagerExt as _,
     };
@@ -49,6 +50,9 @@ mod linux {
         webview: WebView,
         content: gtk::Box,
         _host: HostWindow,
+        _context: wry::WebContext,
+        _lease: ProfileLease,
+        _temp: tempfile::TempDir,
     }
 
     // Field drop order releases Wry before closing its GTK container.
@@ -137,8 +141,18 @@ mod linux {
         Ok(())
     }
 
-    fn start_probe(native: NativeSlot, cx: &mut Context<ProbeWindow>) -> wry::Result<()> {
-        let builder = WebViewBuilder::new()
+    fn start_probe(native: NativeSlot, cx: &mut Context<ProbeWindow>) -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let profile = BrowserProfile {
+            plugin_id: PluginProfileId("fixture".into()),
+            storage: ProfileStorage::Persistent {
+                root_dir: temp.path().join("profiles"),
+            },
+        };
+        let lease = ProfileLease::acquire(&profile)?
+            .ok_or_else(|| anyhow::anyhow!("expected persistent profile"))?;
+        let mut context = wry::WebContext::new(Some(lease.path().to_owned()));
+        let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_custom_protocol("magpie-probe".into(), fixture_response)
             .with_url(FIRST_URL);
         let host = HostWindow(gtk::Window::new(gtk::WindowType::Toplevel));
@@ -255,6 +269,9 @@ mod linux {
             webview,
             content,
             _host: host,
+            _context: context,
+            _lease: lease,
+            _temp: temp,
         }));
         schedule_timeout(cx.to_async(), native);
         Ok(())
