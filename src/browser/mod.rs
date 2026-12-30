@@ -9,8 +9,10 @@ use std::{collections::BTreeSet, path::PathBuf};
 use serde_json::Value;
 use thiserror::Error;
 use url::Url;
+mod completion;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub use completion::LoginRequirements;
 mod request_scope;
 pub use request_scope::RequestHeaderScope;
 #[cfg(target_os = "linux")]
