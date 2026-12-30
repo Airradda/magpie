@@ -10,6 +10,8 @@ use serde_json::Value;
 use thiserror::Error;
 use url::Url;
 mod completion;
+mod login;
+pub use login::LoginPlan;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub use completion::LoginRequirements;

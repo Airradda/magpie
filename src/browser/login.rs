@@ -1,0 +1,98 @@
+use super::{
+    BrowserProfile, BrowserSessionOptions, LoginRequirements, NavigationRequest, UserAgent,
+};
+use serde::Deserialize;
+use url::Url;
+
+/// Prepared inputs for a single attempt. Construction does not open a window.
+pub struct LoginPlan {
+    pub options: BrowserSessionOptions,
+    pub navigation: NavigationRequest,
+    pub requirements: LoginRequirements,
+}
+
+impl LoginPlan {
+    /// The host must approve the complete parsed URL independently of plugin
+    /// configuration. Approval covers only the initial navigation.
+    pub fn prepare(
+        profile: BrowserProfile,
+        authentication: &serde_json::Value,
+        approve: impl FnOnce(&Url) -> bool,
+    ) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Settings {
+            login_url: Url,
+            user_agent: Option<String>,
+        }
+        let settings = Settings::deserialize(authentication).ok()?;
+        let url = settings.login_url;
+        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+            return None;
+        }
+        let user_agent = match settings.user_agent {
+            Some(value) if !value.trim().is_empty() => {
+                wreq::header::HeaderValue::from_str(&value).ok()?;
+                Some(UserAgent(value))
+            }
+            _ => None,
+        };
+        let requirements = LoginRequirements::new(profile.plugin_id.clone(), authentication)?;
+        if !approve(&url) {
+            return None;
+        }
+        Some(Self {
+            options: BrowserSessionOptions {
+                profile,
+                user_agent,
+            },
+            navigation: NavigationRequest { url },
+            requirements,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::{PluginProfileId, ProfileStorage};
+    use serde_json::json;
+
+    fn profile() -> BrowserProfile {
+        BrowserProfile {
+            plugin_id: PluginProfileId("fixture".into()),
+            storage: ProfileStorage::Ephemeral,
+        }
+    }
+
+    #[test]
+    fn prepares_the_approved_navigation_and_session_together() {
+        let config = json!({"loginUrl":"https://example.test/login?a=1","userAgent":"Fixture/1","cookiesToFind":["SID"]});
+        assert!(LoginPlan::prepare(profile(), &config, |_| false).is_none());
+        let plan = LoginPlan::prepare(profile(), &config, |url| {
+            url.as_str() == "https://example.test/login?a=1"
+        })
+        .unwrap();
+        assert_eq!(plan.options.profile, profile());
+        assert_eq!(plan.options.user_agent, Some(UserAgent("Fixture/1".into())));
+        assert_eq!(plan.navigation.url.query(), Some("a=1"));
+        assert!(!plan.requirements.is_satisfied());
+    }
+
+    #[test]
+    fn rejects_invalid_inputs_before_approval() {
+        for config in [
+            json!({"loginUrl":"http://example.test","cookiesToFind":["SID"]}),
+            json!({"loginUrl":"https://u@example.test","cookiesToFind":["SID"]}),
+            json!({"loginUrl":"https://example.test","cookiesToFind":["SID"],"userAgent":"bad\r\nfield: x"}),
+            json!({"loginUrl":"https://example.test"}),
+        ] {
+            assert!(
+                LoginPlan::prepare(profile(), &config, |_| panic!(
+                    "unexpected approval request"
+                ))
+                .is_none()
+            );
+        }
+    }
+}
