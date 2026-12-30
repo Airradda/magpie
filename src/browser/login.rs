@@ -12,6 +12,13 @@ pub struct LoginPlan {
 }
 
 impl LoginPlan {
+    /// The override to install before the native WebView begins loading.
+    pub fn user_agent(&self) -> Option<&str> {
+        self.options
+            .user_agent
+            .as_ref()
+            .map(|agent| agent.0.as_str())
+    }
     /// The host must approve the complete parsed URL independently of plugin
     /// configuration. Approval covers only the initial navigation.
     pub fn prepare(
