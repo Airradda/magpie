@@ -11,6 +11,29 @@ pub struct RequestHeaderScope {
 }
 
 impl RequestHeaderScope {
+    /// Read the selected Grayjay authentication object. The host supplies the
+    /// owner and approved origin independently of the plugin's configuration.
+    pub fn from_authentication(
+        owner: PluginProfileId,
+        approved: &Url,
+        authentication: &serde_json::Value,
+    ) -> Option<Self> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fields {
+            headers_to_find: Option<BTreeSet<String>>,
+            domain_headers_to_find: Option<BTreeMap<String, BTreeSet<String>>>,
+        }
+        authentication.as_object()?;
+        let fields = <Fields as serde::Deserialize>::deserialize(authentication).ok()?;
+        Self::new(
+            owner,
+            approved,
+            &fields.headers_to_find.unwrap_or_default(),
+            &fields.domain_headers_to_find.unwrap_or_default(),
+        )
+    }
+
     /// Combine global and exact-host names within one trusted origin.
     /// Build a separate scope for each approved origin. HTTP is limited to
     /// numeric loopback addresses for local fixtures.
@@ -60,6 +83,44 @@ impl RequestHeaderScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_authentication_fields_without_granting_origins() {
+        let owner = PluginProfileId("alpha".into());
+        let url = Url::parse("https://example.test").unwrap();
+        let other = Url::parse("https://other.test").unwrap();
+        let config = serde_json::json!({
+            "loginUrl": "https://other.test",
+            "headersToFind": ["Authorization"],
+            "domainHeadersToFind": {"example.test": ["X-Local"], "other.test": ["X-Other"]}
+        });
+        let scope = RequestHeaderScope::from_authentication(owner.clone(), &url, &config).unwrap();
+        assert!(scope.allows(&owner, &url, "authorization"));
+        assert!(scope.allows(&owner, &url, "x-local"));
+        assert!(!scope.allows(&owner, &url, "x-other"));
+        assert!(!scope.allows(&owner, &other, "authorization"));
+    }
+
+    #[test]
+    fn optional_fields_default_to_no_access_and_bad_shapes_fail_closed() {
+        let owner = PluginProfileId("alpha".into());
+        let url = Url::parse("https://example.test").unwrap();
+        let parse = |config| RequestHeaderScope::from_authentication(owner.clone(), &url, &config);
+        for empty in [
+            serde_json::json!({}),
+            serde_json::json!({"headersToFind":null,"domainHeadersToFind":null}),
+        ] {
+            assert!(!parse(empty).unwrap().allows(&owner, &url, "authorization"));
+        }
+        for invalid in [
+            serde_json::json!([null, null]),
+            serde_json::json!({"headersToFind":"Authorization"}),
+            serde_json::json!({"headersToFind":["bad name"]}),
+            serde_json::json!({"domainHeadersToFind":{"example.test":"X-Local"}}),
+        ] {
+            assert!(parse(invalid).is_none());
+        }
+    }
 
     #[test]
     fn limits_global_and_domain_names_to_the_approved_session() {
