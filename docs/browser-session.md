@@ -202,3 +202,13 @@ the full set of approved observer and scope pairs. The observer ID and
 request origin must match the same entry. The single-source setter still
 replaces all entries, and passing `None` clears them all. Replacing sources
 does not discard requirements already met during the same login attempt.
+
+## Provider warning before login
+
+A nonblank string in the selected authentication object's `loginWarning`
+blocks both `open` and `start`. Read `pending_warning` before consuming the
+plan. Display the provider text literally alongside the separately returned
+destination origin. On explicit acceptance call `acknowledge_warning` on
+that plan only. On cancellation drop the plan. This contract is covered by
+synthetic fixtures. Native warning UI and real provider field compatibility
+remain unverified.

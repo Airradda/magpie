@@ -905,6 +905,48 @@ mod tests {
         assert!(!send(2, url.as_str(), "X-Api", "fixture"));
         assert!(send(2, api.as_str(), "X-Api", "fixture"));
     }
+    #[test]
+    fn login_warning_blocks_open_and_start_until_acknowledged_for_this_attempt() {
+        let plan = |warning: serde_json::Value| {
+            LoginPlan::prepare(
+                options("alpha").profile,
+                &serde_json::json!({
+                    "loginUrl":"https://example.com/login?private=fixture",
+                    "completionUrl":"https://example.com/done",
+                    "loginWarning":warning
+                }),
+                |_| true,
+            )
+        };
+        let mut backend = MockBackend::new([BrowserCapability::Navigation]);
+        let warned = || plan(serde_json::json!("<b>Notice</b>")).unwrap();
+        assert!(matches!(
+            warned().open(&mut backend),
+            Err(BrowserError::InvalidCommand(_))
+        ));
+        assert!(matches!(
+            warned().start(&mut backend, |_| Ok(())),
+            Err(BrowserError::InvalidCommand(_))
+        ));
+        let mut accepted = warned();
+        let (text, origin) = accepted.pending_warning().unwrap();
+        assert_eq!(text, "<b>Notice</b>");
+        assert_eq!(origin.ascii_serialization(), "https://example.com");
+        accepted.acknowledge_warning();
+        accepted
+            .start(&mut backend, |_| Ok(()))
+            .unwrap()
+            .cancel()
+            .unwrap();
+        assert!(warned().pending_warning().is_some());
+        assert!(
+            plan(serde_json::json!("  "))
+                .unwrap()
+                .pending_warning()
+                .is_none()
+        );
+        assert!(plan(serde_json::json!(true)).is_none());
+    }
     fn cookie(name: &str) -> BrowserCookie {
         BrowserCookie {
             name: name.into(),
