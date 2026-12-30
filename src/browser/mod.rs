@@ -9,6 +9,10 @@ use std::{collections::BTreeSet, path::PathBuf};
 use serde_json::Value;
 use thiserror::Error;
 use url::Url;
+#[cfg(target_os = "linux")]
+mod profile;
+#[cfg(target_os = "linux")]
+pub use profile::ProfileLease;
 
 /// Opens browser sessions. A factory and the sessions it creates may be
 /// UI-thread-local.
