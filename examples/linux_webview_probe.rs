@@ -25,8 +25,7 @@ mod linux {
     use javascriptcore::ValueExt as _;
     use magpie::browser::{BrowserProfile, PluginProfileId, ProfileLease, ProfileStorage};
     use webkit2gtk::{
-        CookieManagerExt as _, LoadEvent, URIRequestExt as _, WebViewExt as _,
-        WebsiteDataManagerExt as _,
+        CookieManagerExt as _, LoadEvent, WebViewExt as _, WebsiteDataManagerExt as _,
     };
     use wry::{
         WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _,
@@ -71,6 +70,7 @@ mod linux {
     type NativeSlot = Rc<RefCell<Option<NativeProbe>>>;
 
     struct NativeProbe {
+        _observer: Option<magpie::browser::linux::RequestHeaderObserver>,
         webview: WebView,
         content: gtk::Box,
         _host: HostWindow,
@@ -226,7 +226,15 @@ mod linux {
             server.add_handler(None, |_, msg, path, _| {
                 let body: &[u8] = match path {
                     "/two.html" => include_bytes!("../probes/linux-webview/fixtures/headers.html"),
-                    "/headers" => b"ok",
+                    "/headers"
+                        if msg
+                            .request_headers()
+                            .and_then(|h| h.one("X-Unrequested"))
+                            .as_deref()
+                            == Some("ignored") =>
+                    {
+                        b"ok"
+                    }
                     _ => return msg.set_status(404, None),
                 };
                 msg.set_status(200, None);
@@ -241,55 +249,44 @@ mod linux {
         } else {
             None
         };
-        let target = second.replace("/two.html", "/headers");
-        let owner = profile.plugin_id.clone();
-        let scope = if verify_headers {
-            Some(
-                magpie::browser::RequestHeaderScope::from_authentication(
-                    owner.clone(),
-                    &url::Url::parse(&second)?,
-                    &serde_json::json!({
-                        "headersToFind": ["Authorization"],
-                        "domainHeadersToFind": {
-                            "127.0.0.1": ["X-Probe"],
-                            "other.invalid": ["X-Unrequested"]
-                        }
-                    }),
-                )
-                .ok_or_else(|| anyhow::anyhow!("invalid fixture scope"))?,
-            )
+        // Bits 0 and 1 mark the expected fields. Any higher bit fails the probe.
+        let observed = Rc::new(Cell::new(0u8));
+        let observer = if verify_headers {
+            use magpie::browser::{RequestHeaderScope, linux::RequestHeaderObserver};
+            let owner = profile.plugin_id.clone();
+            let approved = url::Url::parse(&second)?;
+            let config = serde_json::json!({
+                "headersToFind": ["Authorization"],
+                "domainHeadersToFind": {"127.0.0.1": ["X-Probe"], "other.invalid": ["X-Unrequested"]}
+            });
+            let make_scope = || {
+                RequestHeaderScope::from_authentication(owner.clone(), &approved, &config)
+                    .ok_or_else(|| anyhow::anyhow!("invalid fixture scope"))
+            };
+            let stale = observed.clone();
+            drop(RequestHeaderObserver::attach(
+                &webview,
+                owner.clone(),
+                make_scope()?,
+                move |_, _| stale.set(255),
+            ));
+            let fields = observed.clone();
+            Some(RequestHeaderObserver::attach(
+                &webview,
+                owner.clone(),
+                make_scope()?,
+                move |name, value| {
+                    let flag = match (name.to_ascii_lowercase().as_str(), value) {
+                        ("authorization", "Bearer synthetic") => 1,
+                        ("x-probe", "fixture") => 2,
+                        _ => 4,
+                    };
+                    fields.set(fields.get() | flag);
+                },
+            ))
         } else {
             None
         };
-        let observed = Rc::new(Cell::new(false));
-        raw_webview.connect_resource_load_started({
-            let observed = observed.clone();
-            move |_, _, request| {
-                if verify_headers && request.uri().as_deref() == Some(target.as_str()) {
-                    observed.set(request.http_headers().is_some_and(|headers| {
-                        let Some(scope) = scope.as_ref() else {
-                            return false;
-                        };
-                        let Ok(url) = url::Url::parse(&target) else {
-                            return false;
-                        };
-                        let mut selected = std::collections::BTreeMap::new();
-                        headers.foreach(|name, value| {
-                            if scope.allows(&owner, &url, name) {
-                                selected.insert(name.to_ascii_lowercase(), value.to_owned());
-                            }
-                        });
-                        headers.one("X-Unrequested").as_deref() == Some("ignored")
-                            && selected
-                                == [
-                                    ("authorization".into(), "Bearer synthetic".into()),
-                                    ("x-probe".into(), "fixture".into()),
-                                ]
-                                .into()
-                    }));
-                }
-            }
-        });
         let stage = Rc::new(Cell::new(ProbeStage::FirstNavigation));
         let app = cx.to_async();
 
@@ -321,8 +318,8 @@ mod linux {
                     _ => return,
                 };
                 stage.set(ProbeStage::JavaScript);
-                if expected == "second fixture" && verify_headers && !observed.get() {
-                    complete(&app, &native, "missing synthetic request headers".into());
+                if expected == "second fixture" && verify_headers && observed.get() != 3 {
+                    complete(&app, &native, "unexpected header selection or observer lifetime".into());
                     return;
                 }
                 let stage = stage.clone();
@@ -384,6 +381,7 @@ mod linux {
             _lease: lease,
             _temp: temp,
             _server: server,
+            _observer: observer,
         }));
         schedule_timeout(cx.to_async(), native);
         Ok(())

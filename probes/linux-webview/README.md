@@ -71,10 +71,11 @@ This opt-in mode serves the second page on an ephemeral IPv4 loopback port.
 The page issues a same-origin XMLHttpRequest with synthetic headers and marks
 itself ready only after receiving the expected response. WebKitGTK's
 `resource-load-started` signal must expose the request through
-`URIRequest::http_headers`. The probe checks the exact request URL, selects
+`URIRequest::http_headers`. The observer checks the actual request origin, selects
 Authorization globally and X-Probe for 127.0.0.1, and verifies that a third
 header present on the request is excluded because it belongs to another host.
-Only a pass/fail flag leaves the callback.
+The loopback server independently requires the excluded header. The probe
+records only result flags and fails if a disconnected observer fires.
 
 The custom protocol alone did not expose the expected headers in this test.
 Wry navigation callbacks alone cannot verify a subresource request. This
