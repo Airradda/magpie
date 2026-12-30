@@ -6,9 +6,9 @@ use url::Url;
 
 /// Prepared inputs for a single attempt. Construction does not open a window.
 pub struct LoginPlan {
-    pub options: BrowserSessionOptions,
-    pub navigation: NavigationRequest,
-    pub requirements: LoginRequirements,
+    options: BrowserSessionOptions,
+    navigation: NavigationRequest,
+    requirements: LoginRequirements,
 }
 
 impl LoginPlan {
@@ -145,5 +145,66 @@ impl LoginPlan {
             return Err(error);
         }
         Ok((session, self.navigation, self.requirements))
+    }
+}
+
+/// Owns the session and any host-installed observation guard for one attempt.
+pub struct LoginAttempt<S: super::BrowserSession, G> {
+    guard: Option<G>,
+    session: S,
+    pub navigation: super::NavigationId,
+    pub requirements: LoginRequirements,
+}
+
+impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
+    pub fn session(&mut self) -> &mut S {
+        &mut self.session
+    }
+
+    /// Disconnect host observers before closing the browser.
+    pub fn cancel(mut self) -> super::BrowserResult<()> {
+        self.guard.take();
+        self.session.close()
+    }
+}
+
+impl<S: super::BrowserSession, G> Drop for LoginAttempt<S, G> {
+    fn drop(&mut self) {
+        self.guard.take();
+        if self.session.lifecycle() == super::BrowserLifecycle::Open {
+            let _ = self.session.close();
+        }
+    }
+}
+
+impl LoginPlan {
+    /// Install the host's scoped observers before the first request.
+    pub fn start<F: super::BrowserSessionFactory, G>(
+        self,
+        factory: &mut F,
+        setup: impl FnOnce(&mut F::Session) -> super::BrowserResult<G>,
+    ) -> super::BrowserResult<LoginAttempt<F::Session, G>> {
+        use super::BrowserSession;
+        let (mut session, request, requirements) = self.open(factory)?;
+        let guard = match setup(&mut session) {
+            Ok(guard) => guard,
+            Err(error) => {
+                session.close()?;
+                return Err(error);
+            }
+        };
+        match session.navigate(request) {
+            Ok(navigation) => Ok(LoginAttempt {
+                guard: Some(guard),
+                session,
+                navigation,
+                requirements,
+            }),
+            Err(error) => {
+                drop(guard);
+                session.close()?;
+                Err(error)
+            }
+        }
     }
 }
