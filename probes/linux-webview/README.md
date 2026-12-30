@@ -60,3 +60,23 @@ All four phases passed on software Wayland with client-side decorations.
 This covers sequential launches with synthetic data. Concurrent sessions,
 provider login, request observation and production adapter behavior remain
 untested.
+
+## Request header observation
+
+```nu
+nix develop .#software --command env GTK_CSD=1 NIX_CFLAGS_COMPILE= NIX_LDFLAGS= cargo run --locked --example linux_webview_probe -- --verify-headers
+```
+
+This opt-in mode serves the second page on an ephemeral IPv4 loopback port.
+The page issues a same-origin XMLHttpRequest with synthetic headers and marks
+itself ready only after receiving the expected response. WebKitGTK's
+`resource-load-started` signal must expose the request through
+`URIRequest::http_headers`. The probe checks the exact request URL, selects
+Authorization globally and X-Probe for 127.0.0.1, and verifies that a third
+header present on the request is excluded because it belongs to another host.
+Only a pass/fail flag leaves the callback.
+
+The custom protocol alone did not expose the expected headers in this test.
+Wry navigation callbacks alone cannot verify a subresource request. This
+Linux probe does not enable production capture or establish coverage for
+redirects, browser-added credentials, other platforms or real provider login.

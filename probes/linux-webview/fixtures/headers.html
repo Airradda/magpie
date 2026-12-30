@@ -1,0 +1,12 @@
+<!doctype html><p id="fixture">pending</p>
+<script>
+const request = new XMLHttpRequest();
+request.open("GET", "/headers?fixture=1", false);
+request.setRequestHeader("Authorization", "Bearer synthetic");
+request.setRequestHeader("X-Probe", "fixture");
+request.setRequestHeader("X-Unrequested", "ignored");
+request.send();
+if (request.status === 200 && request.responseText === "ok") {
+    document.querySelector("#fixture").textContent = "second fixture";
+}
+</script>
