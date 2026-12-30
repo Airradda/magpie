@@ -769,6 +769,45 @@ mod tests {
         assert_eq!(approvals, 2);
         assert!(attempt.requirements.is_satisfied());
     }
+    #[test]
+    fn login_cookie_evidence_requires_an_approved_filtered_query() {
+        use BrowserCapability::*;
+        let mut backend = MockBackend::new([Navigation, CookieAccess, CookieUrlFiltering]);
+        let plan = LoginPlan::prepare(
+            options("alpha").profile,
+            &serde_json::json!({
+                "loginUrl":"https://example.com/login", "cookiesToFind":["SID"]
+            }),
+            |_| true,
+        )
+        .unwrap();
+        let mut attempt = plan.start(&mut backend, |_| Ok(())).unwrap();
+        let url = Url::parse("https://example.com/account").unwrap();
+        attempt.session().cookies.push(cookie("SID"));
+        attempt
+            .session()
+            .url_cookie_results
+            .insert(url.clone(), vec![cookie("SID")]);
+        attempt
+            .check_cookies(&url.join("/public").unwrap(), |_| true)
+            .unwrap();
+        assert!(attempt.check_cookies(&url, |_| false).is_err());
+        assert!(
+            attempt
+                .check_cookies(&Url::parse("http://example.com/account").unwrap(), |_| true)
+                .is_err()
+        );
+        assert!(!attempt.requirements.is_satisfied());
+        attempt
+            .check_cookies(&url, |candidate| candidate == &url)
+            .unwrap();
+        assert!(attempt.requirements.is_satisfied());
+        attempt.session().close().unwrap();
+        assert_eq!(
+            attempt.check_cookies(&url, |_| true),
+            Err(BrowserError::Closed)
+        );
+    }
     fn cookie(name: &str) -> BrowserCookie {
         BrowserCookie {
             name: name.into(),

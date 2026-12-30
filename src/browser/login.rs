@@ -165,6 +165,39 @@ pub struct LoginAttempt<S: super::BrowserSession, G> {
 }
 
 impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
+    /// Record cookie names for a host-approved HTTPS URL. Never fall back
+    /// to the unfiltered cookie jar or return values to the caller.
+    pub fn check_cookies(
+        &mut self,
+        url: &Url,
+        approve: impl FnOnce(&Url) -> bool,
+    ) -> super::BrowserResult<()> {
+        if self.session.lifecycle() != super::BrowserLifecycle::Open {
+            return Err(super::BrowserError::Closed);
+        }
+        if !self.requirements.needs_cookies() {
+            return Ok(());
+        }
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !approve(url)
+        {
+            return Err(super::BrowserError::InvalidCommand(
+                "login cookie URL denied".into(),
+            ));
+        }
+        let cookies = self.session.cookies(super::CookieQuery {
+            url: Some(url.clone()),
+            name: None,
+        })?;
+        let owner = &self.session.profile().plugin_id;
+        for cookie in cookies {
+            self.requirements.cookie(owner, &cookie.name);
+        }
+        Ok(())
+    }
+
     /// Drain events through this method to track top-level navigation.
     /// The host independently approves each final URL as login evidence.
     pub fn next_event(
