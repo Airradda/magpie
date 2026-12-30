@@ -627,6 +627,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn login_checks_capabilities_before_navigation() {
+        use BrowserCapability::*;
+        let plan = || {
+            LoginPlan::prepare(
+                options("alpha").profile,
+                &serde_json::json!({
+                    "loginUrl":"https://example.test/login",
+                    "cookiesToFind":["SID"],
+                    "domainHeadersToFind":{"example.test":["X-Test"]}
+                }),
+                |_| true,
+            )
+            .unwrap()
+        };
+        let mut backend = MockBackend::new([Navigation, CookieAccess]);
+        assert!(matches!(
+            plan().open(&mut backend),
+            Err(BrowserError::Unsupported(CookieUrlFiltering))
+        ));
+        let mut backend = MockBackend::new([Navigation, CookieAccess, CookieUrlFiltering]);
+        assert!(matches!(
+            plan().open(&mut backend),
+            Err(BrowserError::Unsupported(RequestObservation))
+        ));
+        let mut backend = MockBackend::new([
+            Navigation,
+            CookieAccess,
+            CookieUrlFiltering,
+            RequestObservation,
+        ]);
+        let (mut session, request, requirements) = plan().open(&mut backend).unwrap();
+        assert!(session.next_event().unwrap().is_none());
+        assert!(!requirements.is_satisfied());
+        assert_eq!(request.url.path(), "/login");
+        session.close().unwrap();
+    }
     fn options(plugin_id: &str) -> BrowserSessionOptions {
         BrowserSessionOptions {
             profile: BrowserProfile {
