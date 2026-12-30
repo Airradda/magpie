@@ -160,10 +160,40 @@ pub struct LoginAttempt<S: super::BrowserSession, G> {
     guard: Option<G>,
     session: S,
     pub navigation: super::NavigationId,
+    pending: Option<super::NavigationId>,
     pub requirements: LoginRequirements,
 }
 
 impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
+    /// Drain events through this method to track top-level navigation.
+    /// The host independently approves each final URL as login evidence.
+    pub fn next_event(
+        &mut self,
+        approve: impl FnOnce(&Url) -> bool,
+    ) -> super::BrowserResult<Option<super::BrowserEvent>> {
+        use super::BrowserEvent::*;
+        let event = self.session.next_event()?;
+        match &event {
+            Some(NavigationStarted { navigation, .. }) => self.pending = Some(*navigation),
+            Some(NavigationFinished { navigation, url }) if self.pending == Some(*navigation) => {
+                self.pending = None;
+                if self.session.lifecycle() == super::BrowserLifecycle::Open && approve(url) {
+                    self.requirements
+                        .navigation(&self.session.profile().plugin_id, url);
+                }
+            }
+            Some(NavigationFailed { navigation, .. }) if self.pending == Some(*navigation) => {
+                self.pending = None;
+            }
+            Some(Closed) => {
+                self.pending = None;
+                self.guard.take();
+            }
+            _ => {}
+        }
+        Ok(event)
+    }
+
     pub fn session(&mut self) -> &mut S {
         &mut self.session
     }
@@ -202,6 +232,7 @@ impl LoginPlan {
         };
         match session.navigate(request) {
             Ok(navigation) => Ok(LoginAttempt {
+                pending: Some(navigation),
                 guard: Some(guard),
                 session,
                 navigation,
