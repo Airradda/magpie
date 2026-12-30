@@ -715,6 +715,60 @@ mod tests {
         drop(plan().start(&mut backend, |_| Ok(())).unwrap());
         assert!(backend.persistent_profile_claims.borrow().is_empty());
     }
+    #[test]
+    fn login_counts_only_approved_current_navigation_finishes() {
+        let mut backend = MockBackend::new([BrowserCapability::Navigation]);
+        let plan = LoginPlan::prepare(
+            options("alpha").profile,
+            &serde_json::json!({
+                "loginUrl":"https://example.test/login",
+                "completionUrl":"https://example.test/done?*"
+            }),
+            |_| true,
+        )
+        .unwrap();
+        let mut attempt = plan.start(&mut backend, |_| Ok(())).unwrap();
+        let url = Url::parse("https://example.test/done?code=fixture").unwrap();
+        let first = attempt.navigation;
+        let start = |navigation| BrowserEvent::NavigationStarted {
+            navigation,
+            url: url.clone(),
+        };
+        let finish = |navigation| BrowserEvent::NavigationFinished {
+            navigation,
+            url: url.clone(),
+        };
+        let second = NavigationId(first.0 + 1);
+        let third = NavigationId(first.0 + 2);
+        let fourth = NavigationId(first.0 + 3);
+        attempt.session().events.extend([
+            start(second),
+            finish(first),
+            BrowserEvent::NavigationFailed {
+                navigation: second,
+                url: url.clone(),
+                message: String::new(),
+            },
+            finish(second),
+            start(third),
+            finish(third),
+            finish(third),
+            start(fourth),
+            finish(fourth),
+        ]);
+        let mut approvals = 0;
+        while let Some(event) = attempt
+            .next_event(|_| {
+                approvals += 1;
+                approvals == 2
+            })
+            .unwrap()
+        {
+            assert_eq!(attempt.requirements.is_satisfied(), event == finish(fourth));
+        }
+        assert_eq!(approvals, 2);
+        assert!(attempt.requirements.is_satisfied());
+    }
     fn cookie(name: &str) -> BrowserCookie {
         BrowserCookie {
             name: name.into(),

@@ -176,3 +176,10 @@ The caller must supply the correct observation policy. Setup and navigation
 errors close the session. Explicit cancellation reports close errors, while
 dropping the attempt performs best-effort cleanup. The plan fields are private
 so the approved URL cannot be replaced before managed navigation.
+
+Drain login events through `LoginAttempt::next_event` so only the current
+top-level navigation can supply completion evidence. The host must approve
+the final URL separately from the initial URL. Failed, superseded and duplicate
+finishes do not count. Events are still returned to the caller. Approval here
+controls evidence only and does not prevent the browser from following a
+redirect. Cookie and header requirements remain separate.
