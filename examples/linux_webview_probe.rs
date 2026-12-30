@@ -25,7 +25,8 @@ mod linux {
     use javascriptcore::ValueExt as _;
     use magpie::browser::{BrowserProfile, PluginProfileId, ProfileLease, ProfileStorage};
     use webkit2gtk::{
-        CookieManagerExt as _, LoadEvent, WebViewExt as _, WebsiteDataManagerExt as _,
+        CookieManagerExt as _, LoadEvent, URIRequestExt as _, WebViewExt as _,
+        WebsiteDataManagerExt as _,
     };
     use wry::{
         WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _,
@@ -76,6 +77,7 @@ mod linux {
         _context: wry::WebContext,
         _lease: ProfileLease,
         _temp: tempfile::TempDir,
+        _server: Option<soup::Server>,
     }
 
     // Field drop order releases Wry before closing its GTK container.
@@ -215,6 +217,70 @@ mod linux {
         });
 
         let raw_webview = webview.webview();
+        use soup::prelude::{ServerExt as _, ServerExtManual as _};
+        let verify_headers =
+            std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-headers"));
+        let mut second = SECOND_URL.to_owned();
+        let server = if verify_headers {
+            let server: soup::Server = gtk::glib::Object::new();
+            server.add_handler(None, |_, msg, path, _| {
+                let body: &[u8] = match path {
+                    "/two.html" => include_bytes!("../probes/linux-webview/fixtures/headers.html"),
+                    "/headers" => b"ok",
+                    _ => return msg.set_status(404, None),
+                };
+                msg.set_status(200, None);
+                msg.set_response(Some("text/html"), soup::MemoryUse::Copy, body);
+            });
+            server.listen_local(0, soup::ServerListenOptions::IPV4_ONLY)?;
+            second = format!(
+                "http://127.0.0.1:{}/two.html?fixture=1",
+                server.uris()[0].port()
+            );
+            Some(server)
+        } else {
+            None
+        };
+        let target = second.replace("/two.html", "/headers");
+        let observed = Rc::new(Cell::new(false));
+        raw_webview.connect_resource_load_started({
+            let observed = observed.clone();
+            move |_, _, request| {
+                if verify_headers && request.uri().as_deref() == Some(target.as_str()) {
+                    observed.set(request.http_headers().is_some_and(|headers| {
+                        use magpie::browser::HeaderCapture;
+                        let global = HeaderCapture::Named(["authorization".into()].into());
+                        let domains = [
+                            ("127.0.0.1", HeaderCapture::Named(["x-probe".into()].into())),
+                            (
+                                "other.invalid",
+                                HeaderCapture::Named(["x-unrequested".into()].into()),
+                            ),
+                        ];
+                        let Ok(url) = url::Url::parse(&target) else {
+                            return false;
+                        };
+                        let mut selected = std::collections::BTreeMap::new();
+                        headers.foreach(|name, value| {
+                            if global.matches(name)
+                                || domains.iter().any(|(host, scope)| {
+                                    url.host_str() == Some(*host) && scope.matches(name)
+                                })
+                            {
+                                selected.insert(name.to_ascii_lowercase(), value.to_owned());
+                            }
+                        });
+                        headers.one("X-Unrequested").as_deref() == Some("ignored")
+                            && selected
+                                == [
+                                    ("authorization".into(), "Bearer synthetic".into()),
+                                    ("x-probe".into(), "fixture".into()),
+                                ]
+                                .into()
+                    }));
+                }
+            }
+        });
         let stage = Rc::new(Cell::new(ProbeStage::FirstNavigation));
         let app = cx.to_async();
 
@@ -242,13 +308,18 @@ mod linux {
                 let uri = view.uri().unwrap_or_default();
                 let expected = match (stage.get(), uri.as_str()) {
                     (ProbeStage::FirstNavigation, FIRST_URL) => "first fixture",
-                    (ProbeStage::SecondNavigation, SECOND_URL) => "second fixture",
+                    (ProbeStage::SecondNavigation, url) if url == second => "second fixture",
                     _ => return,
                 };
                 stage.set(ProbeStage::JavaScript);
+                if expected == "second fixture" && verify_headers && !observed.get() {
+                    complete(&app, &native, "missing synthetic request headers".into());
+                    return;
+                }
                 let stage = stage.clone();
                 let native = native.clone();
                 let app = app.clone();
+                let second = second.clone();
                 let mut script = "({fixture: document.querySelector('#fixture').textContent, value: 21 * 2})".to_owned();
                 if let Some(phase) = PHASE.get().filter(|_| expected == "first fixture") {
                     let prior = if phase.reopen { format!("'{}'",phase.id) } else { "null".into() };
@@ -278,7 +349,7 @@ mod linux {
                         if expected == "first fixture" {
                             stage.set(ProbeStage::SecondNavigation);
                             if let Some(probe) = native.borrow().as_ref()
-                                && let Err(error) = probe.webview.load_url(SECOND_URL)
+                                && let Err(error) = probe.webview.load_url(&second)
                             {
                                 complete(
                                     &app,
@@ -303,6 +374,7 @@ mod linux {
             _context: context,
             _lease: lease,
             _temp: temp,
+            _server: server,
         }));
         schedule_timeout(cx.to_async(), native);
         Ok(())
@@ -580,6 +652,7 @@ mod linux {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         match args.as_slice() {
             [] => (),
+            [flag] if flag == "--verify-headers" => (),
             [flag] if flag == "--verify-profiles" => {
                 return match verify_profiles() {
                     Ok(()) => 0,
