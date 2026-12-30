@@ -127,3 +127,13 @@ observe an origin. Missing or null lists contribute no names. Malformed field
 shapes reject the scope. The Wayland header probe uses this same entry point
 with synthetic configuration. The host still needs to select the appropriate
 authentication object for a real provider.
+
+On Linux, hold a `browser::linux::RequestHeaderObserver` for the intended
+observation lifetime. It uses a weak WebView reference and disconnects on
+drop. Each initial resource request is checked against the session owner and
+actual URL before matching fields reach a host callback. The callback receives
+borrowed names and values. Keep them out of logs and plugin JavaScript.
+
+This hook does not implement the full BrowserSession request event stream.
+It provides no guarantee for redirect hops or fields added later by WebKit.
+Other platforms have no equivalent hook in Magpie yet.
