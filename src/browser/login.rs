@@ -161,7 +161,7 @@ pub struct LoginAttempt<S: super::BrowserSession, G> {
     session: S,
     pub navigation: super::NavigationId,
     pending: Option<super::NavigationId>,
-    header_source: Option<(super::ObserverId, super::RequestHeaderScope)>,
+    header_sources: Vec<(super::ObserverId, super::RequestHeaderScope)>,
     pub requirements: LoginRequirements,
 }
 
@@ -172,7 +172,16 @@ impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
         &mut self,
         source: Option<(super::ObserverId, super::RequestHeaderScope)>,
     ) {
-        self.header_source = source;
+        self.set_header_sources(source);
+    }
+
+    /// Replace all approved observer and origin pairs. Each request must
+    /// match both parts of the same pair before a field can count.
+    pub fn set_header_sources(
+        &mut self,
+        sources: impl IntoIterator<Item = (super::ObserverId, super::RequestHeaderScope)>,
+    ) {
+        self.header_sources = sources.into_iter().collect();
     }
 
     /// Record cookie names for a host-approved HTTPS URL. Never fall back
@@ -221,9 +230,7 @@ impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
                 observer,
                 event: super::RequestEvent::Started(request),
             }) if self.session.lifecycle() == super::BrowserLifecycle::Open => {
-                if let Some((expected, scope)) = &self.header_source
-                    && observer == expected
-                {
+                if !self.header_sources.is_empty() {
                     let owner = &self.session.profile().plugin_id;
                     for field in &request.request_headers {
                         let value = field.value.trim();
@@ -233,7 +240,9 @@ impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
                         {
                             continue;
                         }
-                        if scope.allows(owner, &request.url, &field.name) {
+                        if self.header_sources.iter().any(|(expected, scope)| {
+                            observer == expected && scope.allows(owner, &request.url, &field.name)
+                        }) {
                             self.requirements.header(owner, &request.url, &field.name);
                         }
                     }
@@ -251,7 +260,7 @@ impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
                 self.pending = None;
             }
             Some(Closed) => {
-                self.header_source = None;
+                self.header_sources.clear();
                 self.pending = None;
                 self.guard.take();
             }
@@ -298,7 +307,7 @@ impl LoginPlan {
         };
         match session.navigate(request) {
             Ok(navigation) => Ok(LoginAttempt {
-                header_source: None,
+                header_sources: Vec::new(),
                 pending: Some(navigation),
                 guard: Some(guard),
                 session,

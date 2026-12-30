@@ -853,6 +853,58 @@ mod tests {
         assert!(!send(1, url.as_str(), "Authorization", " "));
         assert!(send(1, url.as_str(), "authorization", "fixture"));
     }
+    #[test]
+    fn login_requires_matching_observer_origin_pairs() {
+        use BrowserCapability::*;
+        let config = serde_json::json!({
+            "loginUrl":"https://example.com/login","headersToFind":["Authorization"],
+            "domainHeadersToFind":{"example.com":["X-Test"],"api.example.com":["X-Api"]}
+        });
+        let profile = options("alpha").profile;
+        let url = Url::parse("https://example.com/login").unwrap();
+        let scope =
+            RequestHeaderScope::from_authentication(profile.plugin_id.clone(), &url, &config)
+                .unwrap();
+        let api = Url::parse("https://api.example.com").unwrap();
+        let api_scope =
+            RequestHeaderScope::from_authentication(profile.plugin_id.clone(), &api, &config)
+                .unwrap();
+        let mut backend = MockBackend::new([Navigation, RequestObservation]);
+        let mut attempt = LoginPlan::prepare(profile, &config, |_| true)
+            .unwrap()
+            .start(&mut backend, |_| Ok(()))
+            .unwrap();
+        attempt.next_event(|_| false).unwrap();
+        attempt.set_header_sources([(ObserverId(1), scope), (ObserverId(2), api_scope)]);
+        let mut send = |id, origin: &str, name: &str, value: &str| {
+            attempt
+                .session()
+                .events
+                .push_back(BrowserEvent::RequestObserved {
+                    observer: ObserverId(id),
+                    event: RequestEvent::Started(ObservedRequest {
+                        id: RequestId("fixture".into()),
+                        url: Url::parse(origin).unwrap(),
+                        method: "GET".into(),
+                        request_headers: vec![Header {
+                            name: name.into(),
+                            value: value.into(),
+                        }],
+                    }),
+                });
+            attempt.next_event(|_| false).unwrap();
+            attempt.requirements.is_satisfied()
+        };
+        assert!(!send(1, url.as_str(), "X-Test", "fixture"));
+        assert!(!send(2, url.as_str(), "Authorization", "fixture"));
+        assert!(!send(1, "https://other.test", "Authorization", "fixture"));
+        assert!(!send(1, url.as_str(), "authorization", " undefined "));
+        assert!(!send(1, url.as_str(), "Authorization", " "));
+        assert!(!send(1, url.as_str(), "authorization", "fixture"));
+        assert!(!send(1, api.as_str(), "X-Api", "fixture"));
+        assert!(!send(2, url.as_str(), "X-Api", "fixture"));
+        assert!(send(2, api.as_str(), "X-Api", "fixture"));
+    }
     fn cookie(name: &str) -> BrowserCookie {
         BrowserCookie {
             name: name.into(),
