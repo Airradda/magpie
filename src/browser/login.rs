@@ -6,12 +6,26 @@ use url::Url;
 
 /// Prepared inputs for a single attempt. Construction does not open a window.
 pub struct LoginPlan {
+    warning: Option<String>,
     options: BrowserSessionOptions,
     navigation: NavigationRequest,
     requirements: LoginRequirements,
 }
 
 impl LoginPlan {
+    /// Untrusted provider text. Display as plain text alongside the actual
+    /// destination origin, separately from host-authored security notices.
+    pub fn pending_warning(&self) -> Option<(&str, url::Origin)> {
+        self.warning
+            .as_deref()
+            .map(|text| (text, self.navigation.url.origin()))
+    }
+
+    /// Call only after the user accepts the warning for this attempt.
+    pub fn acknowledge_warning(&mut self) {
+        self.warning = None;
+    }
+
     /// The override to install before the native WebView begins loading.
     pub fn user_agent(&self) -> Option<&str> {
         self.options
@@ -30,6 +44,7 @@ impl LoginPlan {
         #[serde(rename_all = "camelCase")]
         struct Settings {
             login_url: Url,
+            login_warning: Option<String>,
             user_agent: Option<String>,
         }
         let settings = Settings::deserialize(authentication).ok()?;
@@ -49,6 +64,9 @@ impl LoginPlan {
             return None;
         }
         Some(Self {
+            warning: settings
+                .login_warning
+                .filter(|text| !text.trim().is_empty()),
             options: BrowserSessionOptions {
                 profile,
                 user_agent,
@@ -111,6 +129,11 @@ impl LoginPlan {
         factory: &mut F,
     ) -> super::BrowserResult<(F::Session, NavigationRequest, LoginRequirements)> {
         use super::{BrowserCapability::*, BrowserError, BrowserSession, ProfileStorage};
+        if self.warning.is_some() {
+            return Err(BrowserError::InvalidCommand(
+                "login warning requires acknowledgment".into(),
+            ));
+        }
         if self.requirements.owner() != &self.options.profile.plugin_id {
             return Err(BrowserError::InvalidCommand(
                 "login profile mismatch".into(),
