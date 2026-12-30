@@ -196,3 +196,9 @@ draining events. Only matching request starts contribute header names. Empty
 fields and the Grayjay Authorization placeholder `undefined` are ignored.
 The tracker stores no values. The original events still contain sensitive
 fields and must stay host-side. Clear the source when stopping observation.
+
+For providers requiring several origins, use `set_header_sources` to replace
+the full set of approved observer and scope pairs. The observer ID and
+request origin must match the same entry. The single-source setter still
+replaces all entries, and passing `None` clears them all. Replacing sources
+does not discard requirements already met during the same login attempt.
