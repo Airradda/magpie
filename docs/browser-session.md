@@ -183,3 +183,9 @@ the final URL separately from the initial URL. Failed, superseded and duplicate
 finishes do not count. Events are still returned to the caller. Approval here
 controls evidence only and does not prevent the browser from following a
 redirect. Cookie and header requirements remain separate.
+
+Call `LoginAttempt::check_cookies` with a separately approved HTTPS URL
+when cookie evidence is needed. It uses the session's URL-filtered query,
+propagates backend failures and records only matching names. A successful
+query can still leave requirements outstanding. Name coverage does not
+establish that a provider accepts a session.
