@@ -7,6 +7,7 @@ name = "magpie-ce-stack-probe"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
 
 [dependencies]
 # GPUI CE publishes package `gpui-ce`, whose library is imported as `gpui`.
