@@ -947,6 +947,38 @@ mod tests {
         );
         assert!(plan(serde_json::json!(true)).is_none());
     }
+    #[test]
+    fn login_button_approval_is_per_attempt_and_one_shot() {
+        use BrowserCapability::*;
+        let mut backend = MockBackend::new([Navigation, JavaScriptEvaluation]);
+        for allow in [false, true] {
+            let plan = LoginPlan::prepare(options("alpha").profile, &serde_json::json!({
+                "loginUrl":"https://example.com/login","loginButton":"#login","cookiesToFind":[],
+                "completionUrl":"https://example.com/done"
+            }), |_|true).unwrap();
+            let mut attempt = plan.start(&mut backend, |_| Ok(())).unwrap();
+            attempt.next_event(|_| false).unwrap();
+            let result = attempt
+                .activate_login_button(|url, selector| {
+                    assert_eq!(url.as_str(), "https://example.com/login");
+                    assert_eq!(selector, "#login");
+                    allow
+                })
+                .unwrap();
+            assert_eq!(result.is_some(), allow);
+            assert!(
+                attempt
+                    .activate_login_button(|_, _| panic!("second approval"))
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                attempt.session().pending_javascript.len(),
+                usize::from(allow)
+            );
+            assert!(!attempt.requirements.is_satisfied());
+        }
+    }
     fn cookie(name: &str) -> BrowserCookie {
         BrowserCookie {
             name: name.into(),
