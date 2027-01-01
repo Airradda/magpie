@@ -58,3 +58,53 @@ impl Drop for RequestHeaderObserver {
         }
     }
 }
+
+/// Present a pending provider warning on the GTK thread. Only explicit
+/// acceptance returns the plan. Parent destruction discards it.
+pub fn show_login_warning(
+    parent: &gtk::Window,
+    plan: super::LoginPlan,
+    accepted: impl FnOnce(super::LoginPlan) + 'static,
+) -> super::BrowserResult<gtk::MessageDialog> {
+    use gtk::prelude::{DialogExt, GtkWindowExt, WidgetExt};
+    let (warning, origin) = plan
+        .pending_warning()
+        .ok_or_else(|| super::BrowserError::InvalidCommand("no pending login warning".into()))?;
+    if warning.contains('\0') {
+        return Err(super::BrowserError::InvalidCommand(
+            "invalid warning text".into(),
+        ));
+    }
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(true)
+        .title("Magpie login")
+        .message_type(gtk::MessageType::Warning)
+        .text(format!("Continue to {}?", origin.ascii_serialization()))
+        .use_markup(false)
+        .secondary_text(format!("Provider message:\n{warning}"))
+        .secondary_use_markup(false)
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button("Continue", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let pending = Rc::new(std::cell::RefCell::new(Some((plan, accepted))));
+    let cleanup = pending.clone();
+    dialog.connect_destroy(move |_| {
+        cleanup.take();
+    });
+    dialog.connect_response(move |dialog, response| {
+        let Some((mut plan, accepted)) = pending.take() else {
+            return;
+        };
+        dialog.hide();
+        dialog.close();
+        if response == gtk::ResponseType::Accept {
+            plan.acknowledge_warning();
+            accepted(plan);
+        }
+    });
+    dialog.show_all();
+    Ok(dialog)
+}
