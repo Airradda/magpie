@@ -19,7 +19,7 @@ children, including nested templates.
 ## Supported package API
 
 `domParser.parseFromString(html)` returns a `DOMNode`. Parsing follows HTML5
-error recovery through `dom_query` 0.28.0. The returned node supports the
+error recovery through `dom_query` 0.30.1. The returned node supports the
 Grayjay Android names below.
 
 - Properties: `nodeType`, `childNodes`, `firstChild`, `lastChild`,
@@ -64,10 +64,8 @@ The parser records foreign-content CDATA separately from neighboring text for
 `data`. Visible text and HTML serialization still treat CDATA as parsed text,
 so they can differ from jsoup for CDATA whitespace and delimiters.
 
-The direct `dom_query` dependency remains pinned to 0.28.0. Version 0.30.0
-uses newer html5ever and selector versions and still merges adjacent text nodes;
-the CDATA adapter depends on the pinned tokenizer callback and input buffering.
-A parser upgrade needs a selector and CDATA compatibility check.
+The CDATA adapter uses html5ever 0.40.1 alongside dom_query 0.30.1.
+The selector adapter follows dom_query’s selectors 0.41 and cssparser 0.38.
 The focused fixtures cover real plugin-shaped nested links, entities, malformed
 list markup, selector queries, absent results and attributes, traversal, and a
 retained node across host calls and garbage collection, script data, preformatted/block text, empty/case-sensitive lookup inputs, and a 1500-level node-tree conversion. They do not establish

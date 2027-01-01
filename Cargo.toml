@@ -14,25 +14,23 @@ gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = 
 gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", rev = "5cac1478fea0a5f6f28ae4bc7df4b552dff8854b", version = "=0.1.0", features = ["wayland"] }
 
 # JavaScript runs outside the UI runtime. Host code must not expose GPUI types.
-rquickjs = { version = "=0.11.0", features = ["full"] }
+rquickjs = { version = "=0.15.0", features = ["full"] }
 
 # HTML parsing and CSS selection for the browser-independent DOMParser package.
-# This version is already locked through Wry; declaring it directly makes the
-# plugin-host dependency explicit without coupling the package to a WebView.
-dom_query = "=0.28.0"
+dom_query = "=0.30.1"
 # Keep the CDATA adapter on the same tokenizer as dom_query.
-html5ever = "=0.39.0"
+html5ever = "=0.40.1"
 # Keep this in sync with dom_query's selector traits.
-selectors = "=0.38.0"
-cssparser = "=0.37.0"
+selectors = "0.41"
+cssparser = "=0.38.0"
 icu_casemap = "2.4"
 
 # Browser support is a separate adapter candidate, not a GPUI element.
-wry = { version = "=0.57.0", default-features = false, features = ["os-webview"] }
+wry = { version = "=0.58.3", default-features = false, features = ["os-webview"] }
 
 # Playback
-# The Wayland surface branch uses the same GPUI CE revision as this application.
-gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "d1bcb68e790b6d6247d633768193762104eeab2f", version = "=0.1.2" }
+# The merged player uses the same GPUI CE revision as this application.
+gpui-video-player = { git = "https://github.com/Airradda/gpui-video-player", rev = "5af116eeca126da9cb9904731796ce5243286bd0", version = "=0.1.2" }
 gstreamer-app = "0.25"
 
 # Async + networking
@@ -59,13 +57,13 @@ wreq-util = { version = "0.2.0", features = ["emulation"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = { version = "2", features = ["serde"] }
-rusqlite = "0.40"
+rusqlite = "0.44"
 
 # Plugin verification / hashing
-rsa = { version = "0.9", features = ["sha2"] }
-sha2 = "0.10"
-md-5 = "0.10"
-base64 = "0.22"
+rsa = "0.10"
+sha2 = "0.11"
+md-5 = "0.11"
+base64 = "0.23"
 
 # Diagnostics / errors
 tracing = "0.1"
@@ -81,11 +79,11 @@ directories = "6"
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Linux adapter needs these direct bindings for CE-driven GLib dispatch and
 # asynchronous WebKitGTK cookie/JavaScript hooks. Wry keeps the WebView itself.
-gtk = "=0.18.2"
+gtk = "=0.19.0"
 rustix = { version = "1", features = ["fs", "process"] }
-webkit2gtk = "=2.0.2"
-soup = { package = "soup3", version = "=0.5.0" }
-javascriptcore = { package = "javascriptcore-rs", version = "=1.1.2" }
+webkit2gtk = "=3.1.0"
+soup = { package = "soup3", version = "=0.9.0" }
+javascriptcore = { package = "javascriptcore-rs", version = "=2.1.0" }
 
 [dev-dependencies]
 tempfile = "3"

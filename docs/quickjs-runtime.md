@@ -1,6 +1,6 @@
 # Grayjay QuickJS runtime
 
-`src/runtime.rs` runs each Grayjay plugin in its own `rquickjs` 0.11.0 `Runtime` and `Context`. It does not import GPUI CE or Wry. A caller that needs UI or browser work must send a plugin-domain command across its own thread boundary.
+`src/runtime.rs` runs each Grayjay plugin in its own `rquickjs` 0.15.0 `Runtime` and `Context`. It does not import GPUI CE or Wry. A caller that needs UI or browser work must send a plugin-domain command across its own thread boundary.
 
 ## Lifecycle
 
@@ -28,7 +28,7 @@ The current Twitch plugin defines `source.enable(conf, settings, savedState)`, r
 
 `PluginRuntime::create_handle` copies a `PluginValue`'s engine-owned `Persistent<Value>` into the runtime's handle registry and returns a `PluginHandle`. The ID has no Rust borrow or `Rc`, so a host can save it between independent requests without creating a runtime ownership cycle. `get_handle` restores a borrowed `PluginValue` only while the caller has the runtime. `call_handle` is the usual request path. It restores the retained object and invokes the named method with that object as JavaScript `this`.
 
-Handle values never cross the JSON boundary. That keeps a pager, playback tracker, or request modifier's identity, callable methods, closures, and mutations after later host entries and `collect_garbage` calls. The implementation uses standalone `rquickjs` `0.11.0` with the `full` feature, pinned in the root [`Cargo.toml`](../Cargo.toml), and its native [`Persistent` save/restore API](https://docs.rs/rquickjs-core/0.11.0/rquickjs_core/persistent/struct.Persistent.html). It does not use `gpui-shell`, GPUI Kit, or a WebView type.
+Handle values never cross the JSON boundary. That keeps a pager, playback tracker, or request modifier's identity, callable methods, closures, and mutations after later host entries and `collect_garbage` calls. The implementation uses standalone `rquickjs` `0.15.0` with the `full` feature, pinned in the root [`Cargo.toml`](../Cargo.toml), and its native [`Persistent` save/restore API](https://docs.rs/rquickjs-core/0.15.0/rquickjs_core/persistent/struct.Persistent.html). It does not use `gpui-shell`, GPUI Kit, or a WebView type.
 
 The default policy expires a handle after five minutes without a successful lookup or method call. `create_handle`, `get_handle`, and `call_handle` run expiry cleanup. A host can also call `cleanup_expired_handles` at a timer or request boundary. `load_with_handle_policy` accepts a non-zero timeout and a monotonic `HandleClock`, which makes host scheduling and tests deterministic. Cleanup and disposal drop the retained QuickJS value immediately. They do not invoke JavaScript.
 
