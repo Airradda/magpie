@@ -210,5 +210,9 @@ blocks both `open` and `start`. Read `pending_warning` before consuming the
 plan. Display the provider text literally alongside the separately returned
 destination origin. On explicit acceptance call `acknowledge_warning` on
 that plan only. On cancellation drop the plan. This contract is covered by
-synthetic fixtures. Native warning UI and real provider field compatibility
-remain unverified.
+synthetic fixtures. Real provider field compatibility remains unverified.
+
+On Linux, pass the plan to `browser::linux::show_login_warning` on the GTK
+thread. Cancel is the default. Only Continue delivers an acknowledged plan
+to the callback. The `linux_login_warning` example exercises synthetic GTK
+responses and literal text rendering without opening a provider.
