@@ -216,3 +216,11 @@ On Linux, pass the plan to `browser::linux::show_login_warning` on the GTK
 thread. Cancel is the default. Only Continue delivers an acknowledged plan
 to the callback. The `linux_login_warning` example exercises synthetic GTK
 responses and literal text rendering without opening a provider.
+
+For an optional Grayjay `loginButton`, the host can call
+`LoginAttempt::activate_login_button` once after the login page is ready.
+Approve the selector and URL together. Declining consumes the action.
+The script checks the exact initial URL again and passes the selector as
+a JSON string to querySelector. A redirect or absent button returns false.
+A dispatched click is not evidence of login. Keep script contents private
+because the initial URL can contain query parameters.

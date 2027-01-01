@@ -6,6 +6,7 @@ use url::Url;
 
 /// Prepared inputs for a single attempt. Construction does not open a window.
 pub struct LoginPlan {
+    button: Option<String>,
     warning: Option<String>,
     options: BrowserSessionOptions,
     navigation: NavigationRequest,
@@ -43,6 +44,7 @@ impl LoginPlan {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Settings {
+            login_button: Option<String>,
             login_url: Url,
             login_warning: Option<String>,
             user_agent: Option<String>,
@@ -64,6 +66,7 @@ impl LoginPlan {
             return None;
         }
         Some(Self {
+            button: settings.login_button.filter(|s| !s.trim().is_empty()),
             warning: settings
                 .login_warning
                 .filter(|text| !text.trim().is_empty()),
@@ -180,6 +183,7 @@ impl LoginPlan {
 
 /// Owns the session and any host-installed observation guard for one attempt.
 pub struct LoginAttempt<S: super::BrowserSession, G> {
+    button: Option<(Url, String)>,
     guard: Option<G>,
     session: S,
     pub navigation: super::NavigationId,
@@ -189,6 +193,23 @@ pub struct LoginAttempt<S: super::BrowserSession, G> {
 }
 
 impl<S: super::BrowserSession, G> LoginAttempt<S, G> {
+    /// Call after page load. The host must approve the specific selector
+    /// and destination. Dispatch at most once, even if the element is absent.
+    pub fn activate_login_button(
+        &mut self,
+        approve: impl FnOnce(&Url, &str) -> bool,
+    ) -> super::BrowserResult<Option<super::JavaScriptEvaluationId>> {
+        let Some((url, selector)) = self.button.take() else {
+            return Ok(None);
+        };
+        if !approve(&url, &selector) {
+            return Ok(None);
+        }
+        self.session
+            .evaluate_javascript(login_click(&url, &selector))
+            .map(Some)
+    }
+
     /// Select the host-installed observer whose events may satisfy header
     /// requirements. Passing None stops accepting further header evidence.
     pub fn set_header_source(
@@ -320,6 +341,10 @@ impl LoginPlan {
         setup: impl FnOnce(&mut F::Session) -> super::BrowserResult<G>,
     ) -> super::BrowserResult<LoginAttempt<F::Session, G>> {
         use super::BrowserSession;
+        let button = self
+            .button
+            .as_ref()
+            .map(|s| (self.navigation.url.clone(), s.clone()));
         let (mut session, request, requirements) = self.open(factory)?;
         let guard = match setup(&mut session) {
             Ok(guard) => guard,
@@ -330,6 +355,7 @@ impl LoginPlan {
         };
         match session.navigate(request) {
             Ok(navigation) => Ok(LoginAttempt {
+                button,
                 header_sources: Vec::new(),
                 pending: Some(navigation),
                 guard: Some(guard),
@@ -344,4 +370,44 @@ impl LoginPlan {
             }
         }
     }
+}
+
+fn login_click(url: &Url, selector: &str) -> super::JavaScriptRequest {
+    let url = serde_json::json!(url.as_str());
+    let selector = serde_json::json!(selector);
+    super::JavaScriptRequest {
+        source: format!(
+            r#"(() => {{
+        if (location.href !== {url}) return false;
+        try {{
+            const button = document.querySelector({selector});
+            if (!button || button.disabled || typeof button.click !== "function") return false;
+            button.click();
+            return true;
+        }} catch {{ return false; }}
+    }})()"#
+        ),
+    }
+}
+
+#[test]
+fn login_button_is_literal_and_page_bound() {
+    let runtime = rquickjs::Runtime::new().unwrap();
+    let context = rquickjs::Context::full(&runtime).unwrap();
+    context.with(|ctx| {
+        let selector = "x'); injected=true; //\n";
+        let request = login_click(&Url::parse("https://example.test/login").unwrap(), selector);
+        ctx.eval::<(), _>(
+            r#"var location={href:'https://other.test/'}, seen='', clicks=0, injected=false;
+            var document={querySelector(s){seen=s; return {click(){clicks++}}}};"#,
+        )
+        .unwrap();
+        assert!(!ctx.eval::<bool, _>(request.source.as_str()).unwrap());
+        assert_eq!(ctx.eval::<String, _>("seen").unwrap(), "");
+        ctx.eval::<(), _>("location.href='https://example.test/login';")
+            .unwrap();
+        assert!(ctx.eval::<bool, _>(request.source.as_str()).unwrap());
+        assert_eq!(ctx.eval::<String, _>("seen").unwrap(), selector);
+        assert!(ctx.eval::<bool, _>("clicks===1 && !injected").unwrap());
+    });
 }
