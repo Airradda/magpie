@@ -96,8 +96,17 @@ fn md5<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<TypedArray<'js, u8>> {
     TypedArray::new(ctx, digest.to_vec())
 }
 
+fn digest_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(output, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    output
+}
+
 fn md5_string(value: String) -> String {
-    format!("{:x}", Md5::digest(value.as_bytes()))
+    digest_hex(&Md5::digest(value.as_bytes()))
 }
 
 fn sha256<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<TypedArray<'js, u8>> {
@@ -106,7 +115,7 @@ fn sha256<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<TypedArray<'js, u8>> 
 }
 
 fn sha256_string(value: String) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    digest_hex(&Sha256::digest(value.as_bytes()))
 }
 
 fn random_uuid() -> String {
@@ -115,8 +124,8 @@ fn random_uuid() -> String {
 
 fn bytes_from_js(value: Value<'_>) -> Result<Vec<u8>> {
     if let Ok(bytes) = TypedArray::<u8>::from_value(value.clone()) {
-        return bytes
-            .as_bytes()
+        // SAFETY: the view stays rooted and we copy immediately without any JS calls.
+        return unsafe { bytes.as_bytes() }
             .map(ToOwned::to_owned)
             .ok_or_else(|| Error::new_from_js("Uint8Array", "byte array"));
     }

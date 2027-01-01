@@ -13,9 +13,9 @@ if an actual plugin requires it. Persistent profiles, header observation and
 authentication can proceed independently of embedding. Running a WebView
 without a visible window still needs native validation.
 
-The [Linux probe](../probes/linux-webview/README.md) creates two top-level windows. CE owns the application window and drives GLib iterations from its foreground executor. A separate GTK window hosts Wry through [`build_gtk`](https://github.com/tauri-apps/wry/blob/wry-v0.57.0/src/lib.rs#L2028-L2067). CE does not expose a GTK container for same-window composition.
+The [Linux probe](../probes/linux-webview/README.md) creates two top-level windows. CE owns the application window and drives GLib iterations from its foreground executor. A separate GTK window hosts Wry through [`build_gtk`](https://github.com/tauri-apps/wry/blob/wry-v0.58.3/src/lib.rs#L2028-L2067). CE does not expose a GTK container for same-window composition.
 
-Do not implement `BrowserSession::cookies` with Wry's synchronous Linux cookie helpers. Their 0.57.0 implementation drives `gtk::main_iteration()` until a channel reply arrives ([source](https://github.com/tauri-apps/wry/blob/wry-v0.57.0/src/webkitgtk/mod.rs#L1120-L1170)). The probe instead uses WebKitGTK's asynchronous `CookieManager::cookies(uri, ...)`, so a later adapter can honor `CookieUrlFiltering` without a nested UI loop or an unfiltered jar fallback.
+Do not implement `BrowserSession::cookies` with Wry's synchronous Linux cookie helpers. Their 0.58.3 implementation drives `gtk::main_iteration()` until a channel reply arrives ([source](https://github.com/tauri-apps/wry/blob/wry-v0.58.3/src/webkitgtk/mod.rs#L1156-L1206)). The probe instead uses WebKitGTK's asynchronous `CookieManager::cookies(uri, ...)`, so a later adapter can honor `CookieUrlFiltering` without a nested UI loop or an unfiltered jar fallback.
 
 ## Remaining work
 

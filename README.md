@@ -26,11 +26,11 @@ cargo build
 
 Magpie uses GPUI Community Edition directly. The UI crates are `gpui-ce` 0.2.2, imported as `gpui`, and `gpui_ce_platform` 0.1.0, both pinned to revision `5cac1478fea0a5f6f28ae4bc7df4b552dff8854b`. The core and platform crates enable only Wayland on Linux. `src/main.rs` contains a small CE window entry point, so the root application compiles against that stack.
 
-Magpie pins standalone `rquickjs` 0.11.0 with its `full` feature for later plugin-host work. That work must not expose GPUI objects. Magpie has no `gpui-kit`, `gpui-shell`, or Longbridge QuickJS compatibility patch.
+Magpie pins standalone `rquickjs` 0.15.0 with its `full` feature for later plugin-host work. That work must not expose GPUI objects. Magpie has no `gpui-kit`, `gpui-shell`, or Longbridge QuickJS compatibility patch.
 
 ## Browser/WebView dependencies
 
-The Wayland probe hosts Wry 0.57.0 in a separate GTK window. CE drives the GTK event loop. The probe verifies local navigation, JavaScript and URL-filtered cookie access. Same-window embedding and request observation remain open. On Linux, the development flake provides WebKitGTK 4.1 alongside GTK3, GLib, and Wayland. See [docs/browser-backend.md](docs/browser-backend.md) and [docs/ce-stack.md](docs/ce-stack.md).
+The Wayland probe hosts Wry 0.58.3 in a separate GTK window. CE drives the GTK event loop. The probe verifies local navigation, JavaScript and URL-filtered cookie access. Same-window embedding and request observation remain open. On Linux, the development flake provides WebKitGTK 4.1 alongside GTK3, GLib, and Wayland. See [docs/browser-backend.md](docs/browser-backend.md) and [docs/ce-stack.md](docs/ce-stack.md).
 
 The nested [CE stack probe](probes/ce-stack) retains independent build, package-resolution, and QuickJS-retention evidence. It is not a substitute for the root application's locked check and test.
 
@@ -44,7 +44,7 @@ The current plugin behavior and planned GrayJay-to-wreq mappings are documented 
 
 ## gpui-video-player development
 
-Magpie pins the Airradda fork to published CE surface commit `d1bcb68e790b6d6247d633768193762104eeab2f`. The player uses the same CE revision as Magpie and no local path. Linux uploads CPU-converted BGRA frames to CE textures. Hardware decoding and metadata-aware color conversion remain separate work.
+Magpie pins the Airradda fork to published CE surface commit `5af116eeca126da9cb9904731796ce5243286bd0`. The player uses the same CE revision as Magpie and no local path. Linux uploads CPU-converted BGRA frames to CE textures. Hardware decoding and metadata-aware color conversion remain separate work.
 
 ## What the flake provides
 

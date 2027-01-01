@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use cssparser::{Parser, ParserInput, ToCss};
+use cssparser::{Parser, ToCss};
 use dom_query::{Document, Matcher, NodeData, NodeId, NodeRef};
 use icu_casemap::CaseMapper;
 use rquickjs::{Array, Ctx, Error, Function, Object, Result, Value, object::Accessor};
@@ -167,8 +167,7 @@ impl<'a> Element for ScopedElement<'a> {
             .strip_prefix(":contains(")
             .and_then(|value| value.strip_suffix(')'))
         {
-            let mut input = ParserInput::new(argument);
-            let mut parser = Parser::new(&mut input);
+            let mut parser = Parser::new(argument);
             if let Ok(needle) = parser.expect_string_cloned()
                 && parser.is_exhausted()
             {
